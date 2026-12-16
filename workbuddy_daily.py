@@ -30,9 +30,7 @@
    3. 定时任务     0 7,12 * * *    日常全流程
                   30 23 * * *     夜猫子活动窗口（23:00-08:00，必须单独排程）
 
-   📦 下载脚本   从 Releases 下载：完整包 zip / 单文件 workbuddy_daily.py / 登录工具
-                 https://github.com/L0NE-6/WorkBuddy-Daily/releases
-                 每次更新单独发一个 Release（v1 → v2 → v3 递增，历史版本保留可下载）
+   📦 账号登录   使用 workbuddy_login.py 或看板「添加账号」微信扫码登录获取凭据
 
 ⌨️ 命令行参数
    python workbuddy_daily.py               全流程：续期 → 查询 → 任务 → 领奖
