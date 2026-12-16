@@ -1,0 +1,168 @@
+# 📊 WorkBuddy 签到看板
+
+> 多账号 WorkBuddy 签到管理台：总览、账号详情、积分趋势、套餐明细、签到活动、成长任务、运行记录与日志一屏掌握。
+>
+> 前端使用 **Vue 3 + Element Plus + Chart.js**（全部本地依赖，不依赖外网 CDN），后端为 Python 标准库 HTTP 服务，另附轻量调度器 `scheduler.py`。
+
+![看板总览](assets/dashboard.png)
+
+![账号详情](assets/dashboard-account.png)
+
+![操作中心](assets/dashboard-operations.png)
+
+> 截图为演示数据（示例号码），实际界面会展示你接入的真实账号。
+
+## ✨ 功能
+
+- **侧边栏多视图**：总览 / 各账号详情 / **操作中心** / 运行记录 / 排程与日志 / 设置，账号信息与全局信息分离
+- **总览**：账号总数、剩余积分合计、今日签到进度、最高签到连签；账号概览表（等级、积分、今日签到、连签、累计签到、能量、状态）；总积分趋势；下次排程；最近运行
+- **账号详情**：KPI、积分趋势（全部 / 7 天 / 3 天 / 24 小时）、积分套餐进度与到期提醒、签到活动明细、成长任务环形进度与未完成任务、该账号运行记录；显示 Token 到期时间与凭据状态，提供「重新扫码登录」「删除账号」
+- **操作中心**：手动签到、伙伴旅行领积分、刷新 Token 续期、抽奖、盲盒、连签兑换、补签卡、礼包补偿、徽章；可选单个账号或全部账号，实时显示执行状态、输出与失败原因
+- **运行记录**：记录按账号展开，支持按账号 / 模式（含手动任务）/ 状态筛选与分页
+- **排程与日志**：调度器状态、下次任务倒计时、在线日志查看（文件 / 行数切换、自动换行、刷新）
+- **设置**：自动刷新间隔（30 秒 / 60 秒 / 2 分钟 / 手动）、浅色 / 深色主题、关于与安全提示
+- **微信扫码添加账号**：与 WorkBuddy 客户端一致的官方登录链路，扫码即加，无需手填 Token
+- **移动端适配**：窄屏自动折叠侧边栏；静态资源 gzip 压缩 + 浏览器缓存，减少手机流量
+
+## 🧱 目录结构
+
+| 文件 | 说明 |
+| --- | --- |
+| `dashboard_server.py` | 看板 HTTP 服务（页面、API、静态资源、gzip、微信扫码登录代理） |
+| `dashboard.html` | 单文件前端应用（Vue 3 + Element Plus + Chart.js 组件化界面） |
+| `assets/vendor/` | 前端依赖本地副本：Vue 3、Element Plus（JS/CSS/中文语言包/暗色变量）、Chart.js |
+| `assets/dashboard*.png` | 文档截图（演示数据） |
+| `scheduler.py` | 轻量调度器（替代 Termux 上不可用的 crond），带任务超时看门狗 |
+| `tests/test_dashboard_server.py` | 看板后端单元测试 |
+| `tests/test_scheduler.py` | 调度器单元测试 |
+
+## 🚀 快速开始
+
+### 1. 前置条件
+
+- Python 3.9+（Termux / Linux / Windows 均可运行）
+- 已完成主脚本 `workbuddy_daily.py` 的配置（`state/wb_refresh_tokens.json` 或环境变量 `WORKBUDDY_REFRESH_TOKEN`）
+- 安装依赖：`pip install -r requirements.txt`
+
+### 2. 启动看板
+
+```bash
+cd WorkBuddy-Daily
+WORKBUDDY_STATE_DIR=$PWD/state python3 dashboard_server.py
+```
+
+默认监听 `0.0.0.0:8091`，浏览器打开 `http://<服务器IP>:8091/` 即可看到看板。
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `WBDASH_HOST` | `0.0.0.0` | 监听地址 |
+| `WBDASH_PORT` | `8091` | 监听端口 |
+| `WORKBUDDY_STATE_DIR` | `./state` | 状态目录（与主脚本共用） |
+
+### 3. 启动调度器
+
+```bash
+WORKBUDDY_STATE_DIR=$PWD/state python3 scheduler.py
+```
+
+- 全流程签到：`07:00` / `12:00` / `23:30`
+- 补签检查：`07:10–12:50` 每 10 分钟（避开整点全流程）
+- 看门狗：全流程超时 20 分钟、补签超时 5 分钟会强制结束进程组，避免任务卡死阻塞后续调度
+- 日志：`logs/cron.log`（任务输出）、`logs/scheduler.log`（调度记录）
+- `python3 scheduler.py --print-plan` 可打印后续排程
+
+### 4. 守护进程（runit 示例）
+
+```sh
+# $PREFIX/var/service/wbdash/run
+#!/data/data/com.termux/files/usr/bin/sh
+export PATH=$PREFIX/bin:$PATH
+export WORKBUDDY_STATE_DIR=$HOME/apps/WorkBuddy-Daily/state
+cd $HOME/apps/WorkBuddy-Daily || exit 1
+exec python3 dashboard_server.py >> logs/dashboard.log 2>&1
+```
+
+```sh
+# $PREFIX/var/service/wbdaily/run
+#!/data/data/com.termux/files/usr/bin/sh
+export PATH=$PREFIX/bin:$PATH
+export WORKBUDDY_STATE_DIR=$HOME/apps/WorkBuddy-Daily/state
+cd $HOME/apps/WorkBuddy-Daily || exit 1
+exec python3 scheduler.py >> logs/scheduler.out.log 2>&1
+```
+
+非 Termux 环境可用 systemd / supervisor / nohup 等价守护。
+
+## 🔐 微信扫码添加账号（官方链路）
+
+看板的「添加账号」复用 WorkBuddy 客户端的外部浏览器登录流程，**不调用任何非官方接口**：
+
+1. `POST https://www.workbuddy.cn/v2/plugin/auth/state?platform=workbuddy` → 返回 `state` 与 `authUrl`
+2. 浏览器打开 `authUrl`（`https://www.workbuddy.cn/login?platform=workbuddy&state=...`），页面默认即「微信扫码登录」
+3. 后台轮询 `GET https://www.workbuddy.cn/v2/plugin/auth/token?state=...`：`code=11217` 表示等待中，`code=0` 返回 `accessToken / refreshToken`
+4. 校验 JWT（`typ` 与签发域）通过后写入 `state/wb_refresh_tokens.json`，同步重建 `WORKBUDDY_ACCESS_TOKEN.txt`，并后台触发一次 `./run.sh --query` 把新账号数据带入看板
+
+> 全程不接触账号密码或短信验证码；Token 仅存放在服务器本地 `state/`（权限 0600）。
+> 直接访问 `http://<IP>:8091/#add` 可打开添加账号弹窗。
+> 关闭弹窗或刷新页面不会中断扫码等待：页面用 `sessionStorage` 恢复进行中的登录会话。
+
+## 🔧 账号操作与异常处理
+
+看板「操作中心」通过 `./run.sh --tasks <任务代号> [--only N]` 调用主脚本已有能力（与定时任务同一套逻辑），每次执行结果与输出会回传页面：
+
+| 操作 | 任务代号 | 说明 |
+| --- | --- | --- |
+| 手动签到 | `checkin` | 立即签到；瞬时失败（500/10001/网络）自动进入补签队列，由调度器在 07:10–12:50 每 10 分钟重试 |
+| 伙伴旅行领积分 | `travel` | 派猫猫旅行并按官方回执领取旅行积分 |
+| 抽奖 / 盲盒 / 连签兑换 / 补签卡 / 礼包补偿 / 徽章 | 同名代号 | 对应互动玩法，可单独执行 |
+| 刷新 Token 续期 | `--refresh` | 所有账号强制续期 Token（访问令牌过期时可立即恢复） |
+
+说明：单个任务操作会同时执行「领取奖励 / 任务受理」等幂等步骤；旅行、盲盒、抽奖会消耗能量。执行期间调度器不会同时触发其它任务；看板服务重启后若原任务状态丢失，页面会提示重新查看日志。
+
+**签到失败怎么办**：页面会显示失败原因与建议——瞬时失败已自动进入补签队列（可稍后再点手动签到）；账号受限需到官方客户端确认；企业版账号无个人签到体系。
+
+**账号过期怎么办**：
+- 账号详情页显示 Token 到期时间与状态（访问令牌过期可续期 / 刷新令牌过期需重新登录）
+- 访问令牌过期：下次运行会自动续期，也可到操作中心点「刷新 Token 续期」
+- 刷新令牌过期或凭据失效：点账号页「重新扫码登录」用微信扫码更新凭据（同一账号会覆盖更新，历史保留）
+
+**删除账号**：账号详情页「删除账号」→ 二次确认；会移除本地令牌池、AT 文件与 `.env` 中的对应条目（历史记录保留）。删前会把历史里的脱敏账号固化为完整账号，避免序号偏移串号。
+
+## 🧩 接口一览
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/` | 看板页面（gzip） |
+| GET | `/assets/*` | 前端静态资源（本地依赖、图片，gzip + 长缓存） |
+| GET | `/api/overview` | 最新摘要、历史、排程、调度器状态、默认日志尾（gzip） |
+| GET | `/api/logs?file=cron.log&lines=200` | 指定日志尾部（仅 `logs/` 下 `.log`，最多 2000 行） |
+| GET | `/healthz` | 健康检查 |
+| POST | `/api/query` | 立即后台执行一次只读查询（有任务在跑时返回 409） |
+| POST | `/api/actions` | 执行账号操作 `{ "action": "checkin", "idx": 1 }`（`idx` 省略或 `null` 表示全部账号） |
+| GET | `/api/action-status` | 当前或最近一次操作的执行状态、退出码与输出 |
+| DELETE | `/api/accounts/<idx>` | 删除本地账号凭据（同步清理令牌池、AT 文件与 .env） |
+| POST | `/api/login/wechat/start` | 创建官方扫码登录会话 |
+| POST | `/api/login/wechat/poll` | 轮询登录结果 `{ "state": "..." }` |
+
+## 🗂 数据与隐私
+
+- 看板直接展示令牌池中的完整账号（手机号不做打码）；历史记录按账号序号回填完整账号
+- `state/dashboard_history.jsonl`：每次运行写入的摘要（无 Token），看板直接读取
+- `state/wb_refresh_tokens.json` / `state/WORKBUDDY_ACCESS_TOKEN.txt`：凭据，权限 0600
+- 接口返回与日志展示仍会脱敏令牌：`JWT / Bearer / token=` 替换为 `***`
+- `.gitignore` 已忽略 `state/`、`logs/`、`.env*` 与本地备份文件
+- 文档截图使用演示数据，不包含真实账号
+
+## ⚠️ 安全提示
+
+- 看板的写接口（`/api/query`、`/api/login/wechat/*`）**没有鉴权**，默认监听 `0.0.0.0:8091`，设计用途是**本机局域网访问**（手机、电脑同一 Wi-Fi）
+- **不要把 8091 端口直接暴露到公网**；如需远程访问，请通过反向代理加 HTTPS 与访问控制（Basic Auth / VPN / Tailscale 等）
+- 不希望被局域网其他设备访问时，可设置 `WBDASH_HOST=127.0.0.1` 再通过 SSH 端口转发访问
+
+## 🧪 测试
+
+```bash
+python3 -m unittest tests.test_dashboard_server tests.test_scheduler -v
+```
+
+覆盖：脱敏、日志尾部读取、令牌池写入、历史账号回填与防串号、Token 到期状态、操作执行（手动签到/旅行/查询/忙碌 409/失败 500）、删除账号（令牌池 + AT 文件 + .env + 历史固化）、微信扫码会话、调度时刻与看门狗配置。

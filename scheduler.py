@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""WorkBuddy Daily 轻量调度器（替代 crond）。
+
+为什么不用 crond：Termux 的 cronie 1.7.2 靠 /etc/passwd 解析 spool 用户名，
+Android 上 /etc/passwd 为空，查不到用户会静默跳过所有任务（2026-12-03 实测），
+crond 服务也可能长期处于 down 状态。因此这里自己按 10 秒轮询触发，不依赖系统 cron。
+
+由 runit 托管（$PREFIX/var/service/wbdaily）：开机自启，挂了自动拉起。
+排程（2026-12-16 从原 crontab 迁移）：
+  07:00 / 12:00   全流程（run.sh）
+  23:30           夜猫子窗口全流程（run.sh）
+  07:10-12:50     每 10 分钟 --sign-retry-only（跳过 07:00 / 12:00，避免与全流程并发）
+日志：
+  logs/cron.log       任务输出（与原 crontab 的 >> logs/cron.log 同路径）
+  logs/scheduler.log  调度器自身日志（触发 / 跳过 / 轮转 / 异常）
+"""
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+RUN_SH = os.path.join(BASE, "run.sh")
+LOG_DIR = os.path.join(BASE, "logs")
+TASK_LOG = os.path.join(LOG_DIR, "cron.log")
+SCHED_LOG = os.path.join(LOG_DIR, "scheduler.log")
+STATE_DIR = os.environ.get("WORKBUDDY_STATE_DIR", "").strip() or os.path.join(BASE, "state")
+PID_FILE = os.path.join(STATE_DIR, "scheduler.pid")
+
+FULL_TIMES = ((7, 0), (12, 0), (23, 30))
+RETRY_HOURS = (7, 12)
+RETRY_STEP_MINUTES = 10
+POLL_SECONDS = 10
+LOG_ROTATE_BYTES = 5 * 1024 * 1024
+LOG_KEEP_LINES = 3000
+# 单轮任务硬性上限（秒）：正常全流程 1-3 分钟，补签几十秒。
+# 2026-12-16 实测 12:00 全流程卡死在网络读（线程阻塞 unix_stream_read_generic），
+# 而 launch() 会因「全流程仍在运行」永久跳过后续补签，故这里必须有兜底。
+MAX_RUNTIME = {"full": 20 * 60, "retry": 5 * 60}
+STARTED = {}
+
+
+def _log(message):
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(SCHED_LOG, "a", encoding="utf-8") as fh:
+            fh.write("[%s] %s\n" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), message))
+    except OSError:
+        pass
+
+
+def retry_times():
+    """补签轮询时刻：07:10-12:50 每 10 分钟，避开整点全流程。"""
+    result = []
+    for hour in range(RETRY_HOURS[0], RETRY_HOURS[1] + 1):
+        for minute in range(0, 60, RETRY_STEP_MINUTES):
+            if (hour, minute) not in FULL_TIMES:
+                result.append((hour, minute))
+    return tuple(result)
+
+
+RETRY_TIMES = retry_times()
+
+
+def jobs_at(now):
+    """返回 now 这一分钟应触发的任务：[(kind, label, args)]。纯函数，便于测试。"""
+    hm = (now.hour, now.minute)
+    if hm in FULL_TIMES:
+        label = "夜猫子全流程" if hm == (23, 30) else "全流程签到"
+        return [("full", label, [])]
+    if hm in RETRY_TIMES:
+        return [("retry", "签到补签", ["--sign-retry-only"])]
+    return []
+
+
+def upcoming_runs(now=None, limit=6):
+    """后续排程（给看板展示用，只算计划时间，不读进程状态）。"""
+    now = now or datetime.now()
+
+    def next_at(hm):
+        hour, minute = hm
+        at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if at <= now:
+            at += timedelta(days=1)
+        return at
+
+    items = []
+    for hm in FULL_TIMES:
+        label = "夜猫子全流程" if hm == (23, 30) else "全流程签到"
+        items.append((next_at(hm), "full", label))
+    if RETRY_TIMES:
+        next_retry = min(next_at(hm) for hm in RETRY_TIMES)
+        items.append((next_retry, "retry", "签到补签"))
+    items.sort(key=lambda item: item[0])
+    return [{"time": at.strftime("%Y-%m-%d %H:%M"), "kind": kind, "label": label}
+            for at, kind, label in items[:limit]]
+
+
+def rotate_logs():
+    """日志超过 5MB 只留最后 3000 行，手机存储有限。"""
+    for name in ("cron.log", "scheduler.log", "dashboard.log", "scheduler.out.log"):
+        path = os.path.join(LOG_DIR, name)
+        try:
+            if not os.path.isfile(path) or os.path.getsize(path) < LOG_ROTATE_BYTES:
+                continue
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                tail = fh.readlines()[-LOG_KEEP_LINES:]
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.writelines(tail)
+            _log("ROTATE %s -> %d 行" % (name, len(tail)))
+        except OSError as exc:
+            _log("ROTATE_ERR %s: %s" % (name, str(exc)[:80]))
+
+
+def kill_tree(proc, label):
+    """结束任务进程组（start_new_session 使其自成一组），先 TERM 后 KILL。"""
+    import signal
+    try:
+        pgid = os.getpgid(proc.pid)
+    except OSError:
+        pgid = None
+    for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+        try:
+            if pgid:
+                os.killpg(pgid, sig)
+            else:
+                proc.kill()
+        except OSError:
+            pass
+        for _ in range(wait):
+            if proc.poll() is not None:
+                return True
+            time.sleep(1)
+    _log("KILL_FAIL %s pid=%s 仍未退出" % (label, proc.pid))
+    return False
+
+
+def external_task_running():
+    """是否有其它进程在跑 workbuddy_daily.py（如看板手动操作），避免并发。"""
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return False
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(os.path.join("/proc", name, "cmdline"), "rb") as fh:
+                cmdline = fh.read().decode("utf-8", "ignore").replace("\0", " ")
+        except OSError:
+            continue
+        if "workbuddy_daily.py" in cmdline:
+            return True
+    return False
+
+
+def launch(kind, label, args, running):
+    """起一个任务子进程（不等待结束）。同类型上一轮还在跑则跳过。"""
+    proc = running.get(kind)
+    if proc is not None and proc.poll() is None:
+        _log("SKIP %s: 上一轮仍在运行 pid=%s" % (label, proc.pid))
+        return False
+    if kind == "retry":
+        full = running.get("full")
+        if full is not None and full.poll() is None:
+            _log("SKIP %s: 全流程正在运行 pid=%s" % (label, full.pid))
+            return False
+    if external_task_running():
+        _log("SKIP %s: 检测到其它 workbuddy_daily.py 正在运行" % label)
+        return False
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(TASK_LOG, "a", encoding="utf-8") as out:
+            proc = subprocess.Popen(
+                [RUN_SH] + list(args),
+                cwd=BASE,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        running[kind] = proc
+        STARTED[kind] = time.time()
+        _log("START %s (pid %s)" % (label, proc.pid))
+        return True
+    except Exception as exc:
+        _log("ERR %s: %s: %s" % (label, type(exc).__name__, str(exc)[:120]))
+        return False
+
+
+def main():
+    os.makedirs(LOG_DIR, exist_ok=True)
+    os.makedirs(STATE_DIR, exist_ok=True)
+    try:
+        with open(PID_FILE, "w", encoding="utf-8") as fh:
+            fh.write(str(os.getpid()))
+    except OSError:
+        pass
+    _log("scheduler started, pid=%s" % os.getpid())
+    done = set()
+    running = {}
+    current_day = None
+    while True:
+        try:
+            now = datetime.now()
+            day = now.strftime("%Y-%m-%d")
+            if current_day != day:
+                current_day = day
+                rotate_logs()
+                done = set(key for key in done if day in key)
+            for kind in list(running):
+                proc = running[kind]
+                rc = proc.poll()
+                if rc is not None:
+                    _log("DONE %s pid=%s rc=%s" % (kind, proc.pid, rc))
+                    running.pop(kind, None)
+                    STARTED.pop(kind, None)
+                    continue
+                limit = MAX_RUNTIME.get(kind, 20 * 60)
+                spent = time.time() - STARTED.get(kind, time.time())
+                if spent > limit:
+                    _log("TIMEOUT %s pid=%s 已运行 %d 秒（上限 %d 秒），强制结束"
+                         % (kind, proc.pid, int(spent), limit))
+                    kill_tree(proc, kind)
+                    running.pop(kind, None)
+                    STARTED.pop(kind, None)
+            for kind, label, args in jobs_at(now):
+                key = "%s %02d:%02d %s" % (day, now.hour, now.minute, kind)
+                if key in done:
+                    continue
+                launch(kind, label, args, running)
+                # 无论成功还是被并发保护跳过，本分钟都不再重复尝试
+                done.add(key)
+            if len(done) > 300:
+                done = set(key for key in done if day in key)
+            time.sleep(POLL_SECONDS)
+        except KeyboardInterrupt:
+            _log("scheduler stopped by SIGINT")
+            return
+        except Exception as exc:
+            _log("LOOP_ERR %s: %s" % (type(exc).__name__, str(exc)[:120]))
+            time.sleep(30)
+
+
+if __name__ == "__main__":
+    if "--print-plan" in sys.argv:
+        for row in upcoming_runs():
+            print(row["time"], row["kind"], row["label"])
+    else:
+        main()

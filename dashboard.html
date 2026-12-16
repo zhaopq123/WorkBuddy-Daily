@@ -1,0 +1,1990 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f766e">
+<meta name="description" content="WorkBuddy 多账号签到看板：积分趋势、成长任务、套餐明细、签到活动与运行日志">
+<title>WorkBuddy 签到看板</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f766e'/%3E%3Cpath d='M19 33l9 9 17-19' fill='none' stroke='%23d5f5ef' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/vendor/element-plus.css">
+<link rel="stylesheet" href="assets/vendor/element-plus-dark.css">
+<style>
+  :root {
+    --app-bg: #f2f4f6;
+    --app-panel: #ffffff;
+    --app-border: #e4e8ec;
+    --app-border-soft: #eef1f4;
+    --app-text: #1f2d36;
+    --app-text-2: #475661;
+    --app-sub: #64748b;
+    --app-muted: #94a3b8;
+    --app-hover: #f5f7f9;
+    --app-sidebar: #ffffff;
+    --app-code-bg: #0f1720;
+    --app-code-text: #d7e3ec;
+    --app-primary: #0f766e;
+    --app-primary-soft: #e6f4f2;
+    --el-color-primary: #0f766e;
+    --el-color-primary-light-3: #3b9c94;
+    --el-color-primary-light-5: #6bbcb5;
+    --el-color-primary-light-7: #a5d8d3;
+    --el-color-primary-light-8: #c7e7e4;
+    --el-color-primary-light-9: #e7f4f3;
+    --el-color-primary-dark-2: #0b5e58;
+    --el-border-radius-base: 8px;
+    --el-font-size-base: 13px;
+  }
+  html.dark {
+    --app-bg: #0d1117;
+    --app-panel: #161b22;
+    --app-border: #272f3a;
+    --app-border-soft: #1f2731;
+    --app-text: #d9e0e8;
+    --app-text-2: #b3bfcb;
+    --app-sub: #8e9aa8;
+    --app-muted: #6e7a88;
+    --app-hover: #1c242e;
+    --app-sidebar: #11161d;
+    --app-code-bg: #0a0f14;
+    --app-code-text: #cbd8e3;
+    --app-primary: #2dd4bf;
+    --app-primary-soft: rgba(45, 212, 191, 0.12);
+    --el-color-primary: #2dd4bf;
+    --el-color-primary-light-3: #58c8b6;
+    --el-color-primary-light-5: #7ad3c5;
+    --el-color-primary-light-7: #9dded4;
+    --el-color-primary-light-8: #b0e3db;
+    --el-color-primary-light-9: #1c3b3b;
+    --el-color-primary-dark-2: #25b3a2;
+  }
+  [v-cloak] { display: none; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+    background: var(--app-bg);
+    color: var(--app-text);
+    font-size: 13.5px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-variant-numeric: tabular-nums; }
+
+  /* ── 外壳布局 ─────────────────────────────── */
+  .layout { display: flex; min-height: 100vh; }
+  .sidebar {
+    width: 226px; flex: 0 0 226px; background: var(--app-sidebar);
+    border-right: 1px solid var(--app-border);
+    display: flex; flex-direction: column;
+    position: sticky; top: 0; height: 100vh;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 16px 16px 14px; border-bottom: 1px solid var(--app-border-soft); }
+  .brand-mark {
+    width: 34px; height: 34px; border-radius: 9px; flex: 0 0 auto;
+    background: var(--app-primary); color: #fff;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .brand-mark .el-icon { font-size: 19px; }
+  .brand-name { font-size: 14.5px; font-weight: 600; line-height: 1.25; }
+  .brand-sub { font-size: 11px; color: var(--app-muted); margin-top: 2px; }
+  .nav { flex: 1; overflow-y: auto; padding: 10px 9px 14px; }
+  .nav-group-title { font-size: 11px; color: var(--app-muted); padding: 12px 8px 6px; letter-spacing: .04em; display: flex; justify-content: space-between; align-items: center; }
+  .nav-item {
+    display: flex; align-items: center; gap: 9px; width: 100%;
+    padding: 8px 9px; margin-bottom: 2px; border: 0; border-radius: 7px;
+    background: transparent; color: var(--app-text-2); font: inherit; font-size: 13px;
+    cursor: pointer; text-align: left; transition: background .12s ease, color .12s ease;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .nav-item .el-icon { font-size: 15px; flex: 0 0 auto; }
+  .nav-item:hover { background: var(--app-hover); color: var(--app-text); }
+  .nav-item.active { background: var(--app-primary-soft); color: var(--app-primary); font-weight: 600; }
+  .nav-item .nav-ellipsis { overflow: hidden; text-overflow: ellipsis; }
+  .nav-item .nav-extra { margin-left: auto; font-size: 11px; color: var(--app-muted); font-weight: 400; }
+  .nav-add {
+    display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 4px;
+    padding: 7px 9px; border: 1px dashed var(--app-border); border-radius: 7px;
+    background: transparent; color: var(--app-sub); font: inherit; font-size: 12.5px; cursor: pointer;
+  }
+  .nav-add:hover { border-color: var(--app-primary); color: var(--app-primary); }
+  .sidebar-foot { border-top: 1px solid var(--app-border-soft); padding: 11px 14px; font-size: 11.5px; color: var(--app-muted); line-height: 1.75; }
+  .foot-line { display: flex; align-items: center; gap: 6px; }
+  .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #16a34a; display: inline-block; flex: 0 0 auto; }
+  .status-dot.off { background: #dc2626; }
+
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .topbar {
+    height: 58px; position: sticky; top: 0; z-index: 20;
+    background: var(--app-panel); border-bottom: 1px solid var(--app-border);
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 0 20px;
+  }
+  .top-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .menu-btn { display: none; }
+  .page-title { margin: 0; font-size: 15.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .page-sub { font-size: 11.5px; color: var(--app-muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .top-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+  .interval-text { font-size: 12px; color: var(--app-muted); margin-right: 2px; white-space: nowrap; }
+  .content { padding: 18px 20px 40px; max-width: 1440px; width: 100%; margin: 0 auto; }
+
+  /* ── 通用面板与统计卡 ──────────────────────── */
+  .panel {
+    background: var(--app-panel); border: 1px solid var(--app-border); border-radius: 10px;
+    padding: 16px 18px; margin-bottom: 14px; min-width: 0;
+  }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+  .panel-head h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--app-text); }
+  .panel-hint { font-size: 12px; color: var(--app-muted); display: inline-flex; align-items: center; gap: 8px; }
+  .stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .stat-card {
+    background: var(--app-panel); border: 1px solid var(--app-border); border-radius: 10px;
+    padding: 14px 16px; display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; min-width: 0;
+  }
+  .stat-label { font-size: 12px; color: var(--app-sub); }
+  .stat-value { font-size: 24px; font-weight: 650; letter-spacing: -.3px; margin-top: 6px; line-height: 1.15; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .stat-value .unit { font-size: 12px; font-weight: 500; color: var(--app-muted); margin-left: 3px; }
+  .stat-foot { margin-top: 6px; font-size: 11.5px; color: var(--app-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stat-icon {
+    width: 34px; height: 34px; border-radius: 8px; flex: 0 0 auto;
+    background: var(--app-primary-soft); color: var(--app-primary);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .stat-icon .el-icon { font-size: 18px; }
+  .alert-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+  .alert-list .el-alert { border-radius: 8px; }
+
+  .two-col { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 14px; }
+  .two-col > .panel { margin-bottom: 14px; }
+  .two-col.even { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .chart-wrap { position: relative; width: 100%; }
+  .chart-wrap canvas { display: block; }
+  .chart-empty { display: flex; align-items: center; justify-content: center; color: var(--app-muted); font-size: 13px; }
+
+  /* ── 表格微调 ─────────────────────────────── */
+  .el-table { --el-table-border-color: var(--app-border-soft); --el-table-header-bg-color: var(--app-hover); --el-table-row-hover-bg-color: var(--app-hover); }
+  .el-table th.el-table__cell { font-weight: 600; color: var(--app-sub); font-size: 12px; }
+  .el-table .cell { font-size: 12.5px; }
+  .clickable-table .el-table__row { cursor: pointer; }
+  .acct-phone { font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: .1px; }
+  .acct-phone.big { font-size: 19px; }
+  .acct-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .acct-meta { margin-top: 5px; font-size: 12px; color: var(--app-muted); }
+
+  /* ── 账号详情 ─────────────────────────────── */
+  .account-head { margin-bottom: 12px; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+  .account-head-main { min-width: 0; flex: 1 1 320px; }
+  .acct-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .action-group-title { font-size: 12px; color: var(--app-muted); margin: 2px 0 8px; font-weight: 500; }
+  .action-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .action-card {
+    background: var(--app-panel); border: 1px solid var(--app-border); border-radius: 10px;
+    padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; min-width: 0;
+  }
+  .action-name { font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 7px; color: var(--app-text); }
+  .action-desc { font-size: 12px; color: var(--app-sub); line-height: 1.6; flex: 1; }
+  .action-foot { display: flex; justify-content: flex-end; margin-top: 2px; }
+  .running-tip { display: flex; align-items: center; gap: 7px; color: var(--app-sub); font-size: 12.5px; padding: 8px 0; }
+  .pkg-item { padding: 9px 0; border-bottom: 1px dashed var(--app-border-soft); }
+  .pkg-item:last-of-type { border-bottom: 0; }
+  .pkg-top { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; margin-bottom: 6px; }
+  .pkg-name { font-weight: 600; }
+  .pkg-num { color: var(--app-sub); font-variant-numeric: tabular-nums; }
+  .pkg-sub { font-size: 11.5px; color: var(--app-muted); margin-top: 5px; }
+  .expiry-note {
+    margin-top: 10px; padding: 9px 11px; border-radius: 8px; font-size: 12px; line-height: 1.6;
+    background: #fff9ec; border: 1px solid #f3e3c0; color: #7a5410;
+  }
+  html.dark .expiry-note { background: rgba(245, 158, 11, 0.1); border-color: rgba(245, 158, 11, 0.25); color: #e2b565; }
+  .task-box { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
+  .task-pct { font-size: 20px; font-weight: 650; color: var(--app-text); line-height: 1.2; }
+  .task-frac { font-size: 11px; color: var(--app-muted); margin-top: 2px; }
+  .task-meta { flex: 1 1 180px; min-width: 0; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .muted-label { font-size: 11.5px; color: var(--app-muted); margin: 10px 0 5px; }
+  .all-done { font-size: 12.5px; color: #15803d; }
+  html.dark .all-done { color: #4ade80; }
+  .chart-toolbar { display: flex; align-items: center; gap: 8px; }
+
+  /* ── 运行记录筛选 ─────────────────────────── */
+  .filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+  .filter-count { font-size: 12px; color: var(--app-muted); margin-left: auto; }
+  .pager { display: flex; justify-content: flex-end; margin-top: 12px; }
+
+  /* ── 调度与日志 ───────────────────────────── */
+  .sched-intro { font-size: 12px; color: var(--app-sub); line-height: 1.9; margin-bottom: 10px; }
+  .sched-row {
+    display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid var(--app-border-soft); margin-bottom: 6px; font-size: 12.5px;
+  }
+  .sched-row.next { border-color: var(--el-color-primary-light-7); background: var(--app-primary-soft); }
+  .sched-time { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--app-text); }
+  .sched-label { color: var(--app-text-2); }
+  .sched-count { margin-left: auto; font-size: 11.5px; color: var(--app-muted); }
+  .sched-row.next .sched-count { color: var(--app-primary); }
+  .log-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .log-meta { font-size: 11.5px; color: var(--app-muted); margin-bottom: 8px; min-height: 16px; }
+  .log-view {
+    margin: 0; padding: 12px 14px; border-radius: 8px; background: var(--app-code-bg); color: var(--app-code-text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    font-size: 12px; line-height: 1.65; max-height: 520px; overflow: auto;
+    white-space: pre; border: 1px solid #1e2833;
+  }
+  .log-view.wrap { white-space: pre-wrap; word-break: break-word; }
+
+  /* ── 设置页 ───────────────────────────────── */
+  .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--app-border-soft); flex-wrap: wrap; }
+  .setting-row:last-child { border-bottom: 0; }
+  .setting-title { font-size: 13px; font-weight: 600; }
+  .setting-desc { font-size: 12px; color: var(--app-muted); margin-top: 2px; }
+  .sec-alert { margin-top: 12px; border-radius: 8px; }
+
+  /* ── 登录弹窗 ─────────────────────────────── */
+  .login-head { display: flex; align-items: center; gap: 12px; }
+  .login-icon {
+    width: 40px; height: 40px; border-radius: 10px; background: var(--app-primary-soft); color: var(--app-primary);
+    display: flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  }
+  .login-icon .el-icon { font-size: 21px; }
+  .login-title { font-size: 15.5px; font-weight: 600; color: var(--app-text); }
+  .login-sub { font-size: 12px; color: var(--app-muted); margin-top: 3px; }
+  .login-steps { margin: 4px 0 16px; padding: 0; list-style: none; counter-reset: step; }
+  .login-steps li {
+    position: relative; padding: 8px 10px 8px 36px; margin-bottom: 8px; font-size: 12.5px; line-height: 1.55;
+    color: var(--app-text-2); background: var(--app-hover); border: 1px solid var(--app-border-soft); border-radius: 8px;
+  }
+  .login-steps li::before {
+    counter-increment: step; content: counter(step);
+    position: absolute; left: 10px; top: 8px; width: 19px; height: 19px; border-radius: 50%;
+    background: var(--app-primary); color: #fff; font-size: 11px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .login-main-btn { width: 100%; height: 40px; font-weight: 600; }
+  .login-msg { margin-top: 12px; font-size: 12.5px; line-height: 1.55; padding: 9px 11px; border-radius: 8px; }
+  .login-msg.info { background: var(--app-hover); color: var(--app-sub); border: 1px solid var(--app-border-soft); }
+  .login-msg.success { background: #eefaf3; color: #15803d; border: 1px solid #c6ecd7; }
+  .login-msg.warning { background: #fff8e8; color: #92600a; border: 1px solid #f2e0b8; }
+  .login-msg.error { background: #fef0f0; color: #b42318; border: 1px solid #f6cfcf; }
+  html.dark .login-msg.success { background: rgba(34, 197, 94, 0.12); color: #6ee7a0; border-color: rgba(34,197,94,.25); }
+  html.dark .login-msg.warning { background: rgba(245, 158, 11, 0.12); color: #f0c36b; border-color: rgba(245,158,11,.25); }
+  html.dark .login-msg.error { background: rgba(239, 68, 68, 0.12); color: #f89b93; border-color: rgba(239,68,68,.25); }
+  .login-links { margin-top: 10px; display: flex; justify-content: flex-start; }
+
+  .center-empty { padding: 40px 0; }
+  .mobile-mask { display: none; }
+  .boot {
+    position: fixed; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center;
+    background: var(--app-bg); color: var(--app-muted); font-size: 13px; letter-spacing: .3px;
+  }
+
+  @media (max-width: 1100px) {
+    .two-col, .two-col.even { grid-template-columns: minmax(0, 1fr); }
+    .action-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 960px) {
+    .sidebar { position: fixed; left: 0; top: 0; bottom: 0; z-index: 110; transform: translateX(-100%); transition: transform .2s ease; }
+    .sidebar.open { transform: translateX(0); box-shadow: 0 10px 40px rgba(0, 0, 0, .28); }
+    .mobile-mask { display: block; position: fixed; inset: 0; z-index: 105; background: rgba(0, 0, 0, .38); }
+    .menu-btn { display: inline-flex; }
+    .topbar { padding: 0 12px; gap: 8px; }
+    .page-sub { display: none; }
+    .content { padding: 12px 12px 32px; }
+    .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .stat-value { font-size: 21px; }
+    .interval-text { display: none; }
+    .top-actions .btn-label { display: none; }
+  }
+  @media (max-width: 560px) {
+    .top-actions .interval-select { display: none; }
+    .panel { padding: 13px 13px; }
+    .filter-count { width: 100%; margin-left: 0; }
+    .action-grid { grid-template-columns: minmax(0, 1fr); }
+    .acct-actions { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<div id="boot" class="boot">正在加载看板…</div>
+<div id="app" v-cloak>
+  <div class="layout">
+    <div v-if="navOpen" class="mobile-mask" @click="navOpen = false"></div>
+    <aside class="sidebar" :class="{ open: navOpen }">
+      <div class="brand">
+        <div class="brand-mark"><el-icon><circle-check></circle-check></el-icon></div>
+        <div>
+          <div class="brand-name">WorkBuddy 看板</div>
+          <div class="brand-sub">签到 · 积分 · 成长监控</div>
+        </div>
+      </div>
+      <nav class="nav">
+        <button class="nav-item" :class="{ active: route.name === 'overview' }" @click="go('overview')">
+          <el-icon><odometer></odometer></el-icon><span>总览</span>
+        </button>
+        <div class="nav-group-title"><span>账号</span><span>{{ accounts.length }}</span></div>
+        <button v-for="a in accounts" :key="a.idx" class="nav-item"
+                :class="{ active: route.name === 'account' && route.accountIdx === a.idx }"
+                @click="go('account', a.idx)">
+          <el-icon><user></user></el-icon>
+          <span class="nav-ellipsis mono">{{ a.name }}</span>
+          <span class="nav-extra">Lv.{{ a.level === null || a.level === undefined ? '—' : a.level }}</span>
+        </button>
+        <div class="nav-group-title"><span>数据与运维</span></div>
+        <button class="nav-item" :class="{ active: route.name === 'operations' }" @click="go('operations')">
+          <el-icon><operation></operation></el-icon><span>操作中心</span>
+        </button>
+        <button class="nav-item" :class="{ active: route.name === 'history' }" @click="go('history')">
+          <el-icon><tickets></tickets></el-icon><span>运行记录</span>
+        </button>
+        <button class="nav-item" :class="{ active: route.name === 'ops' }" @click="go('ops')">
+          <el-icon><monitor></monitor></el-icon><span>排程与日志</span>
+        </button>
+        <button class="nav-item" :class="{ active: route.name === 'settings' }" @click="go('settings')">
+          <el-icon><setting></setting></el-icon><span>设置</span>
+        </button>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="foot-line">
+          <span class="status-dot" :class="{ off: !schedulerRunning }"></span>
+          <span>{{ schedulerRunning ? '调度器运行中' : '调度器未运行' }}</span>
+          <span v-if="schedulerPid" class="mono">PID {{ schedulerPid }}</span>
+        </div>
+        <div class="foot-line">
+          <span>v{{ meta.version || '1.2.1' }}</span>
+          <span>·</span>
+          <span>已运行 {{ fmtDuration(overview && overview.server_uptime_sec) }}</span>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="top-left">
+          <el-button class="menu-btn" text :icon="null" @click="navOpen = true">
+            <el-icon><menu></menu></el-icon>
+          </el-button>
+          <div style="min-width:0">
+            <h1 class="page-title">{{ pageTitle }}</h1>
+            <div class="page-sub">{{ pageSub }}</div>
+          </div>
+        </div>
+        <div class="top-actions">
+          <span class="interval-text">自动刷新</span>
+          <el-select class="interval-select" v-model="settings.interval" size="small" style="width: 92px" @change="onIntervalChange">
+            <el-option label="30 秒" :value="30"></el-option>
+            <el-option label="60 秒" :value="60"></el-option>
+            <el-option label="2 分钟" :value="120"></el-option>
+            <el-option label="手动" :value="0"></el-option>
+          </el-select>
+          <el-tooltip content="立即查询一次数据" placement="bottom">
+            <el-button size="small" :loading="querying" :disabled="!overview" @click="triggerQuery">
+              <el-icon v-if="!querying"><timer></timer></el-icon><span class="btn-label">查询</span>
+            </el-button>
+          </el-tooltip>
+          <el-tooltip content="刷新看板" placement="bottom">
+            <el-button size="small" circle @click="manualRefresh"><el-icon><refresh></refresh></el-icon></el-button>
+          </el-tooltip>
+          <el-button size="small" type="primary" @click="openLoginDialog">
+            <el-icon><plus></plus></el-icon><span class="btn-label">添加账号</span>
+          </el-button>
+        </div>
+      </header>
+
+      <main class="content" v-loading="loading && !overview">
+        <el-alert v-if="error" class="alert-list" type="error" :closable="false" show-icon :title="'无法连接看板服务：' + error" style="margin-bottom:14px"></el-alert>
+
+        <!-- ══════════ 总览 ══════════ -->
+        <div v-if="route.name === 'overview'">
+          <div class="stat-grid">
+            <div class="stat-card">
+              <div><div class="stat-label">账号总数</div><div class="stat-value">{{ accounts.length }}</div><div class="stat-foot">已接入令牌池</div></div>
+              <div class="stat-icon"><el-icon><user></user></el-icon></div>
+            </div>
+            <div class="stat-card">
+              <div><div class="stat-label">剩余积分合计</div><div class="stat-value">{{ fmtNum(totalCredits) }}<span class="unit">分</span></div><div class="stat-foot">全部账号当前剩余</div></div>
+              <div class="stat-icon"><el-icon><coin></coin></el-icon></div>
+            </div>
+            <div class="stat-card">
+              <div><div class="stat-label">今日签到</div><div class="stat-value" :style="{ color: todaySummaryColor }">{{ todaySummary }}</div><div class="stat-foot">{{ todaySummaryFoot }}</div></div>
+              <div class="stat-icon"><el-icon><circle-check></circle-check></el-icon></div>
+            </div>
+            <div class="stat-card">
+              <div><div class="stat-label">最高签到连签</div><div class="stat-value">{{ maxStreak }}<span class="unit">天</span></div><div class="stat-foot">{{ maxStreakAccount }}</div></div>
+              <div class="stat-icon"><el-icon><trophy></trophy></el-icon></div>
+            </div>
+          </div>
+
+          <div v-if="globalAlerts.length" class="alert-list">
+            <el-alert v-for="(al, i) in globalAlerts" :key="i" :title="al.text" :type="al.type" :closable="false" show-icon></el-alert>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h3>账号概览</h3>
+              <span class="panel-hint">点击任意行查看该账号详情</span>
+            </div>
+            <el-table :data="accounts" size="small" class="clickable-table" @row-click="onAccountRowClick" empty-text="暂无账号数据">
+              <el-table-column label="账号" min-width="140">
+                <template v-slot:default="scope"><span class="acct-phone mono">{{ scope.row.name }}</span></template>
+              </el-table-column>
+              <el-table-column label="等级" width="76">
+                <template v-slot:default="scope"><el-tag size="small" effect="plain">Lv.{{ scope.row.level === null || scope.row.level === undefined ? '—' : scope.row.level }}</el-tag></template>
+              </el-table-column>
+              <el-table-column label="剩余积分" width="118" align="right">
+                <template v-slot:default="scope"><span class="mono">{{ fmtNum(scope.row.credits) }}</span></template>
+              </el-table-column>
+              <el-table-column label="今日签到" width="96">
+                <template v-slot:default="scope">
+                  <el-tag v-if="scope.row.today.at" size="small" :type="scope.row.today.checked ? 'success' : 'warning'">{{ scope.row.today.checked ? '已签到' : '未签到' }}</el-tag>
+                  <el-tag v-else size="small" type="info">今日无记录</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="签到连签" width="86" align="right">
+                <template v-slot:default="scope"><span class="mono">{{ fmtNum(scope.row.acct.checkin_streak, 0) }} 天</span></template>
+              </el-table-column>
+              <el-table-column label="活跃连签" width="86" align="right">
+                <template v-slot:default="scope"><span class="mono">{{ fmtNum(scope.row.acct.active_streak, 0) }} 天</span></template>
+              </el-table-column>
+              <el-table-column label="累计签到" width="86" align="right">
+                <template v-slot:default="scope"><span class="mono">{{ fmtNum(scope.row.acct.heatmap_signed_days, 0) }} 天</span></template>
+              </el-table-column>
+              <el-table-column label="能量" width="64" align="right">
+                <template v-slot:default="scope"><span class="mono">{{ fmtNum(scope.row.acct.energy, 0) }}</span></template>
+              </el-table-column>
+              <el-table-column label="状态" width="96">
+                <template v-slot:default="scope"><el-tag size="small" :type="statusInfo(scope.row.rec, scope.row.acct).type">{{ statusInfo(scope.row.rec, scope.row.acct).label }}</el-tag></template>
+              </el-table-column>
+              <el-table-column label="更新时间" min-width="118">
+                <template v-slot:default="scope"><span class="mono" style="color:var(--app-muted)">{{ fmtTs(scope.row.rec.ts) }}</span></template>
+              </el-table-column>
+            </el-table>
+          </div>
+
+          <div class="two-col">
+            <div class="panel">
+              <div class="panel-head"><h3>总积分趋势</h3><span class="panel-hint">各账号剩余积分合计</span></div>
+              <div class="chart-wrap" style="height: 236px" v-show="overviewTrendPoints.length">
+                <canvas ref="overviewChart"></canvas>
+              </div>
+              <div v-if="!overviewTrendPoints.length" class="chart-empty" style="height: 236px">暂无积分数据</div>
+            </div>
+            <div class="panel">
+              <div class="panel-head">
+                <h3>下次排程</h3>
+                <span class="panel-hint">
+                  <el-tag size="small" :type="schedulerRunning ? 'success' : 'danger'">{{ schedulerRunning ? '调度器运行中' : '调度器未运行' }}</el-tag>
+                </span>
+              </div>
+              <div v-if="scheduleRows.length">
+                <div v-for="row in scheduleRows" :key="row.time + row.kind" class="sched-row" :class="{ next: row.current }">
+                  <span class="sched-time mono">{{ row.time.slice(5) }}</span>
+                  <el-tag size="small" :type="row.kind === 'full' ? 'success' : 'warning'" effect="light">{{ row.kind === 'full' ? '全流程' : '补签' }}</el-tag>
+                  <span class="sched-label">{{ row.label }}</span>
+                  <span class="sched-count">{{ row.countdown }}</span>
+                </div>
+              </div>
+              <el-empty v-else description="暂无排程信息" :image-size="56"></el-empty>
+            </div>
+          </div>
+
+          <div class="panel" style="margin-bottom:0">
+            <div class="panel-head"><h3>最近运行</h3><span class="panel-hint">最近 8 次运行摘要</span></div>
+            <el-table :data="recentRuns" size="small" empty-text="暂无运行记录">
+              <el-table-column label="时间" width="120">
+                <template v-slot:default="scope"><span class="mono">{{ fmtTs(scope.row.ts) }}</span></template>
+              </el-table-column>
+              <el-table-column label="模式" width="96">
+                <template v-slot:default="scope"><el-tag size="small" :type="modeInfo(scope.row.mode).type" effect="light">{{ modeInfo(scope.row.mode).label }}</el-tag></template>
+              </el-table-column>
+              <el-table-column label="账号结果" min-width="260">
+                <template v-slot:default="scope">
+                  <div style="display:flex;flex-wrap:wrap;gap:6px">
+                    <el-tag v-for="a in scope.row.accounts" :key="a.idx" size="small" :type="statusInfo(scope.row, a).type" effect="plain">
+                      <span class="mono">{{ a.name || ('账号' + a.idx) }}</span> · {{ statusInfo(scope.row, a).label }}
+                    </el-tag>
+                    <span v-if="!scope.row.accounts || !scope.row.accounts.length" style="color:var(--app-muted)">—</span>
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column label="耗时" width="80" align="right">
+                <template v-slot:default="scope"><span class="mono">{{ fmtDuration(scope.row.duration_sec) }}</span></template>
+              </el-table-column>
+            </el-table>
+          </div>
+        </div>
+
+        <!-- ══════════ 账号详情 ══════════ -->
+        <div v-if="route.name === 'account'">
+          <template v-if="selectedAccount">
+            <div class="account-head">
+              <div class="account-head-main">
+                <div class="acct-head">
+                  <span class="acct-phone big mono">{{ selectedAccount.name }}</span>
+                  <el-tag effect="plain">Lv.{{ selectedAccount.acct.level === null || selectedAccount.acct.level === undefined ? '—' : selectedAccount.acct.level }}</el-tag>
+                  <el-tag :type="statusInfo(selectedAccount.rec, selectedAccount.acct).type">{{ statusInfo(selectedAccount.rec, selectedAccount.acct).label }}</el-tag>
+                  <el-tag v-if="selectedTokenHealth" :type="tokenHealthInfo(selectedTokenHealth.state).type" effect="light">{{ tokenHealthInfo(selectedTokenHealth.state).label }}</el-tag>
+                </div>
+                <div class="acct-meta">最近更新 {{ fmtDateTime(parseCst(selectedAccount.rec.ts)) }} · 共 {{ accountHistoryRows.length }} 条运行记录 · 本月用量：{{ selectedAccount.acct.usage || '—' }}</div>
+                <div class="acct-meta" v-if="selectedTokenHealth">访问令牌到期 {{ fmtDate(selectedTokenHealth.access_exp) }} · 刷新令牌到期 {{ fmtDate(selectedTokenHealth.refresh_exp) }}</div>
+              </div>
+              <div class="acct-actions">
+                <el-button size="small" @click="openLoginDialog"><el-icon><refresh></refresh></el-icon>重新扫码登录</el-button>
+                <el-button size="small" type="danger" plain :loading="deletingAccount" @click="askDeleteAccount"><el-icon><delete></delete></el-icon>删除账号</el-button>
+              </div>
+            </div>
+
+            <div v-if="accountAlerts.length" class="alert-list">
+              <el-alert v-for="(al, i) in accountAlerts" :key="i" :title="al.text" :type="al.type" :closable="false" show-icon></el-alert>
+            </div>
+
+            <div class="stat-grid">
+              <div class="stat-card">
+                <div>
+                  <div class="stat-label">剩余积分</div>
+                  <div class="stat-value">{{ fmtNum(selectedAccount.credits) }}<span class="unit">分</span></div>
+                  <div class="stat-foot">
+                    <template v-if="selectedAccount.rec.accounts && numOrNull(selectedAccount.acct.credits_delta) !== null">本轮 {{ numOrNull(selectedAccount.acct.credits_delta) > 0 ? '+' : '' }}{{ fmtNum(selectedAccount.acct.credits_delta) }} 分</template>
+                    <template v-else>更新于 {{ fmtTs(selectedAccount.rec.ts) }}</template>
+                  </div>
+                </div>
+                <div class="stat-icon"><el-icon><coin></coin></el-icon></div>
+              </div>
+              <div class="stat-card">
+                <div>
+                  <div class="stat-label">今日签到</div>
+                  <div class="stat-value" :style="{ color: selectedAccount.today.at ? (selectedAccount.today.checked ? '#15803d' : '#c2410c') : '' }">{{ selectedAccount.today.at ? (selectedAccount.today.checked ? '已签到' : '未签到') : '暂无记录' }}</div>
+                  <div class="stat-foot">累计签到奖励 {{ fmtNum(selectedAccount.acct.checkin && selectedAccount.acct.checkin.total_credits, 0) }} 分</div>
+                </div>
+                <div class="stat-icon"><el-icon><circle-check></circle-check></el-icon></div>
+              </div>
+              <div class="stat-card">
+                <div>
+                  <div class="stat-label">签到连签</div>
+                  <div class="stat-value">{{ fmtNum(selectedAccount.acct.checkin_streak, 0) }}<span class="unit">天</span></div>
+                  <div class="stat-foot">累计签到 {{ fmtNum(selectedAccount.acct.heatmap_signed_days, 0) }} 天</div>
+                </div>
+                <div class="stat-icon"><el-icon><medal></medal></el-icon></div>
+              </div>
+              <div class="stat-card">
+                <div>
+                  <div class="stat-label">等级与能量</div>
+                  <div class="stat-value">Lv.{{ selectedAccount.acct.level === null || selectedAccount.acct.level === undefined ? '—' : selectedAccount.acct.level }}</div>
+                  <div class="stat-foot">能量 {{ fmtNum(selectedAccount.acct.energy, 0) }} · 活跃连签 {{ fmtNum(selectedAccount.acct.active_streak, 0) }} 天</div>
+                </div>
+                <div class="stat-icon"><el-icon><trophy></trophy></el-icon></div>
+              </div>
+            </div>
+
+            <div class="two-col">
+              <div class="panel">
+                <div class="panel-head">
+                  <h3>积分趋势</h3>
+                  <div class="chart-toolbar">
+                    <el-radio-group v-model="trendRange" size="small">
+                      <el-radio-button value="all">全部</el-radio-button>
+                      <el-radio-button value="7d">7 天</el-radio-button>
+                      <el-radio-button value="3d">3 天</el-radio-button>
+                      <el-radio-button value="1d">24 小时</el-radio-button>
+                    </el-radio-group>
+                  </div>
+                </div>
+                <div class="chart-wrap" style="height: 268px" v-show="accountTrendPoints.length">
+                  <canvas ref="accountChart"></canvas>
+                </div>
+                <div v-if="!accountTrendPoints.length" class="chart-empty" style="height: 268px">该时间段暂无数据</div>
+              </div>
+              <div class="panel">
+                <div class="panel-head">
+                  <h3>积分套餐</h3>
+                  <span class="panel-hint">合计 {{ fmtNum(selectedAccount.credits) }} 分</span>
+                </div>
+                <template v-if="selectedPackages.length">
+                  <div v-for="(p, i) in selectedPackages" :key="i" class="pkg-item">
+                    <div class="pkg-top">
+                      <span class="pkg-name">{{ p.name }}</span>
+                      <span class="pkg-num">剩余 {{ fmtNum(p.remain) }} / 共 {{ fmtNum(p.total) }}</span>
+                    </div>
+                    <el-progress :percentage="Number(p.pct.toFixed(1))" :stroke-width="7" :show-text="false" :color="progressColor(p.pct)"></el-progress>
+                    <div class="pkg-sub">已用 {{ fmtNum(p.used) }} 分 · 剩余占比 {{ p.pct.toFixed(1) }}%</div>
+                  </div>
+                  <div v-if="selectedAccount.acct.expiry_line" class="expiry-note">{{ String(selectedAccount.acct.expiry_line).replace(/^⏰\s*/, '') }}</div>
+                </template>
+                <el-empty v-else description="暂无套餐明细" :image-size="60"></el-empty>
+              </div>
+            </div>
+
+            <div class="two-col even">
+              <div class="panel">
+                <div class="panel-head"><h3>签到活动</h3><span class="panel-hint">活动口径与成长中心一致</span></div>
+                <el-descriptions :column="2" border size="small">
+                  <el-descriptions-item label="活动名称">{{ checkin.activity_name || '签到活动' }}</el-descriptions-item>
+                  <el-descriptions-item label="今日状态">{{ selectedAccount.today.at ? (selectedAccount.today.checked ? '已签到' : '未签到') : '暂无记录' }}</el-descriptions-item>
+                  <el-descriptions-item label="签到连签">{{ fmtNum(checkin.streak_days, 0) }} 天</el-descriptions-item>
+                  <el-descriptions-item label="累计签到奖励">{{ fmtNum(checkin.total_credits, 0) }} 分</el-descriptions-item>
+                  <el-descriptions-item label="累计签到天数">{{ fmtNum(selectedAccount.acct.heatmap_signed_days, 0) }} 天</el-descriptions-item>
+                  <el-descriptions-item label="连签奖励日">{{ rewardDayText }}</el-descriptions-item>
+                  <el-descriptions-item label="活动结束时间" :span="2">{{ endTimeText }}</el-descriptions-item>
+                </el-descriptions>
+              </div>
+              <div class="panel">
+                <div class="panel-head"><h3>成长任务</h3><span class="panel-hint">{{ taskRec ? fmtTs(taskRec.ts) : '' }}</span></div>
+                <template v-if="taskAcct">
+                  <div class="task-box">
+                    <el-progress type="dashboard" :percentage="taskPct" :width="118" :stroke-width="9" :color="progressColor(taskPct)">
+                      <template v-slot:default="scope">
+                        <div class="task-pct">{{ scope.percentage }}%</div>
+                        <div class="task-frac">{{ taskDone }} / {{ taskTotal }}</div>
+                      </template>
+                    </el-progress>
+                    <div class="task-meta">
+                      <div class="chips" v-if="taskChips.length">
+                        <el-tag v-for="c in taskChips" :key="c" size="small" type="info" effect="plain">{{ c }}</el-tag>
+                      </div>
+                      <template v-if="taskRest.length">
+                        <div class="muted-label">未完成（{{ taskRest.length }}）</div>
+                        <div class="chips"><el-tag v-for="r in taskRest" :key="r" size="small" type="warning" effect="light">{{ r }}</el-tag></div>
+                      </template>
+                      <div v-else class="all-done" style="margin-top:6px">{{ taskTotal > 0 ? '成长任务已全部完成' : '暂无待完成任务' }}</div>
+                    </div>
+                  </div>
+                </template>
+                <el-empty v-else description="暂无任务数据（仅查询记录不含任务，等待全流程运行）" :image-size="60"></el-empty>
+              </div>
+            </div>
+
+            <div class="panel" style="margin-bottom:0">
+              <div class="panel-head"><h3>该账号运行记录</h3><span class="panel-hint">共 {{ accountHistoryRows.length }} 条</span></div>
+              <el-table :data="accountHistoryRows" size="small" max-height="320" empty-text="暂无运行记录">
+                <el-table-column label="时间" width="120">
+                  <template v-slot:default="scope"><span class="mono">{{ fmtTs(scope.row.ts) }}</span></template>
+                </el-table-column>
+                <el-table-column label="模式" width="96">
+                  <template v-slot:default="scope"><el-tag size="small" :type="scope.row.modeInfo.type" effect="light">{{ scope.row.modeInfo.label }}</el-tag></template>
+                </el-table-column>
+                <el-table-column label="状态" width="96">
+                  <template v-slot:default="scope"><el-tag size="small" :type="scope.row.statusInfo.type">{{ scope.row.statusInfo.label }}</el-tag></template>
+                </el-table-column>
+                <el-table-column label="积分" width="110" align="right">
+                  <template v-slot:default="scope"><span class="mono">{{ fmtNum(scope.row.credits) }}</span></template>
+                </el-table-column>
+                <el-table-column label="变化" width="90" align="right">
+                  <template v-slot:default="scope">
+                    <span v-if="scope.row.delta !== null" class="mono" :style="{ color: scope.row.delta > 0 ? '#15803d' : (scope.row.delta < 0 ? '#b42318' : 'var(--app-muted)') }">{{ scope.row.delta > 0 ? '+' : '' }}{{ fmtNum(scope.row.delta) }}</span>
+                    <span v-else style="color:var(--app-muted)">—</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="耗时" width="80" align="right">
+                  <template v-slot:default="scope"><span class="mono">{{ fmtDuration(scope.row.duration) }}</span></template>
+                </el-table-column>
+              </el-table>
+            </div>
+          </template>
+          <div v-else class="panel">
+            <el-empty class="center-empty" description="未找到该账号数据"></el-empty>
+          </div>
+        </div>
+
+        <!-- ══════════ 运行记录 ══════════ -->
+        <div v-if="route.name === 'history'">
+          <div class="filters">
+            <el-select v-model="histFilter.account" size="small" style="width: 160px">
+              <el-option label="全部账号" value="all"></el-option>
+              <el-option v-for="a in accounts" :key="a.idx" :label="a.name" :value="String(a.idx)"></el-option>
+            </el-select>
+            <el-select v-model="histFilter.mode" size="small" style="width: 130px">
+              <el-option label="全部模式" value="all"></el-option>
+              <el-option label="全流程" value="full"></el-option>
+              <el-option label="仅查询" value="query"></el-option>
+              <el-option label="补签检查" value="sign-retry"></el-option>
+              <el-option label="手动任务" value="task"></el-option>
+            </el-select>
+            <el-select v-model="histFilter.status" size="small" style="width: 130px">
+              <el-option label="全部状态" value="all"></el-option>
+              <el-option label="正常" value="正常"></el-option>
+              <el-option label="补签完成" value="补签完成"></el-option>
+              <el-option label="待补签" value="待补签"></el-option>
+              <el-option label="异常" value="异常"></el-option>
+            </el-select>
+            <span class="filter-count">共 {{ filteredHistoryRows.length }} 条记录</span>
+          </div>
+          <div class="panel" style="margin-bottom:0">
+            <el-table :data="pagedHistoryRows" size="small" empty-text="暂无符合条件的记录">
+              <el-table-column label="时间" width="128">
+                <template v-slot:default="scope"><span class="mono">{{ fmtDateTime(parseCst(scope.row.ts)) }}</span></template>
+              </el-table-column>
+              <el-table-column label="模式" width="96">
+                <template v-slot:default="scope"><el-tag size="small" :type="scope.row.modeInfo.type" effect="light">{{ scope.row.modeInfo.label }}</el-tag></template>
+              </el-table-column>
+              <el-table-column label="账号" min-width="140">
+                <template v-slot:default="scope"><span class="acct-phone mono">{{ scope.row.name }}</span></template>
+              </el-table-column>
+              <el-table-column label="状态" width="100">
+                <template v-slot:default="scope"><el-tag size="small" :type="scope.row.statusInfo.type">{{ scope.row.statusInfo.label }}</el-tag></template>
+              </el-table-column>
+              <el-table-column label="积分" width="110" align="right">
+                <template v-slot:default="scope"><span class="mono">{{ fmtNum(scope.row.credits) }}</span></template>
+              </el-table-column>
+              <el-table-column label="变化" width="90" align="right">
+                <template v-slot:default="scope">
+                  <span v-if="scope.row.delta !== null" class="mono" :style="{ color: scope.row.delta > 0 ? '#15803d' : (scope.row.delta < 0 ? '#b42318' : 'var(--app-muted)') }">{{ scope.row.delta > 0 ? '+' : '' }}{{ fmtNum(scope.row.delta) }}</span>
+                  <span v-else style="color:var(--app-muted)">—</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="耗时" width="86" align="right">
+                <template v-slot:default="scope"><span class="mono">{{ fmtDuration(scope.row.duration) }}</span></template>
+              </el-table-column>
+            </el-table>
+            <div class="pager">
+              <el-pagination background layout="total, prev, pager, next" :total="filteredHistoryRows.length"
+                             :page-size="histPageSize" :current-page="histPage" @current-change="onHistoryPage"></el-pagination>
+            </div>
+          </div>
+        </div>
+
+        <!-- ══════════ 排程与日志 ══════════ -->
+        <div v-if="route.name === 'ops'">
+          <div class="panel">
+            <div class="panel-head">
+              <h3>调度器</h3>
+              <span class="panel-hint">
+                <el-tag size="small" :type="schedulerRunning ? 'success' : 'danger'">{{ schedulerRunning ? '运行中' : '未运行' }}</el-tag>
+                <span v-if="schedulerPid" class="mono">PID {{ schedulerPid }}</span>
+              </span>
+            </div>
+            <div class="sched-intro">
+              全流程签到：<b>07:00 / 12:00 / 23:30</b> &nbsp;·&nbsp; 补签检查：<b>07:10–12:50 每 10 分钟</b> &nbsp;·&nbsp; 看门狗：全流程 20 分钟、补签 5 分钟超时强制结束
+            </div>
+            <div v-if="scheduleRows.length">
+              <div v-for="row in scheduleRows" :key="row.time + row.kind" class="sched-row" :class="{ next: row.current }">
+                <span class="sched-time mono">{{ row.time }}</span>
+                <el-tag size="small" :type="row.kind === 'full' ? 'success' : 'warning'" effect="light">{{ row.kind === 'full' ? '全流程' : '补签' }}</el-tag>
+                <span class="sched-label">{{ row.label }}</span>
+                <span class="sched-count">{{ row.countdown }}</span>
+              </div>
+            </div>
+            <el-empty v-else description="暂无排程信息" :image-size="56"></el-empty>
+          </div>
+
+          <div class="panel" style="margin-bottom:0">
+            <div class="panel-head">
+              <h3>运行日志</h3>
+              <div class="log-tools">
+                <el-select v-model="logFile" size="small" style="width: 160px" @change="loadLog()">
+                  <el-option v-for="f in logFiles" :key="f" :label="f" :value="f"></el-option>
+                </el-select>
+                <el-select v-model="logLines" size="small" style="width: 108px" @change="loadLog()">
+                  <el-option label="200 行" :value="200"></el-option>
+                  <el-option label="500 行" :value="500"></el-option>
+                  <el-option label="1000 行" :value="1000"></el-option>
+                  <el-option label="2000 行" :value="2000"></el-option>
+                </el-select>
+                <el-switch v-model="logWrap" size="small" active-text="自动换行"></el-switch>
+                <el-button size="small" @click="loadLog()"><el-icon><refresh></refresh></el-icon>刷新</el-button>
+              </div>
+            </div>
+            <div class="log-meta">{{ logMetaText }}</div>
+            <pre class="log-view" :class="{ wrap: logWrap }">{{ logText }}</pre>
+          </div>
+        </div>
+
+        <!-- ══════════ 操作中心 ══════════ -->
+        <div v-if="route.name === 'operations'">
+          <div class="panel">
+            <div class="panel-head">
+              <h3>执行账号</h3>
+              <span class="panel-hint">选择一个账号或全部账号，再执行下方操作</span>
+            </div>
+            <el-radio-group v-model="actionAccount" size="default" :disabled="actionRunning">
+              <el-radio-button value="all">全部账号</el-radio-button>
+              <el-radio-button v-for="a in accounts" :key="a.idx" :value="String(a.idx)">{{ a.name }}</el-radio-button>
+            </el-radio-group>
+          </div>
+
+          <el-alert v-if="overview && overview.busy && !actionRunning" type="warning" :closable="false" show-icon
+                    style="border-radius:8px;margin-bottom:14px"
+                    title="当前有后台任务正在运行（定时任务或其它操作），此时执行操作可能被拒绝，请稍后再试。"></el-alert>
+
+          <template v-for="group in actionGroups" :key="group.name">
+            <div class="action-group-title">{{ group.name }}</div>
+            <div class="action-grid">
+              <div class="action-card" v-for="act in group.items" :key="act.code">
+                <div class="action-name">
+                  <span>{{ act.title }}</span>
+                  <el-tag v-if="act.tag" size="small" effect="plain" type="info">{{ act.tag }}</el-tag>
+                </div>
+                <div class="action-desc">{{ act.desc }}</div>
+                <div class="action-foot">
+                  <el-button size="small" :type="act.code === 'checkin' ? 'primary' : 'default'"
+                             :loading="startingAction === act.code"
+                             :disabled="actionRunning || (!!startingAction && startingAction !== act.code)"
+                             @click="runAction(act.code)">
+                    <el-icon v-if="startingAction !== act.code"><timer></timer></el-icon>执行
+                  </el-button>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <el-alert type="info" :closable="false" show-icon style="border-radius:8px;margin-bottom:14px"
+                    title="单个任务操作会顺带执行领取奖励、任务受理等幂等步骤；旅行、盲盒、抽奖会消耗能量。执行结果与失败原因会显示在下方。"></el-alert>
+
+          <div class="panel" v-if="actionJob" style="margin-bottom:0">
+            <div class="panel-head">
+              <h3>最近一次操作</h3>
+              <span class="panel-hint">
+                <el-tag :type="actionJobStatus.type" size="small">{{ actionJobStatus.label }}</el-tag>
+                <span>{{ actionJob.label }} · {{ actionJobAccountText }} · {{ fmtDateTime(actionJob.started * 1000) }}</span>
+              </span>
+            </div>
+            <el-alert v-if="actionHint" :type="actionHint.type" :title="actionHint.text" :closable="false" show-icon style="margin-bottom:10px;border-radius:8px"></el-alert>
+            <div v-if="actionJob.status === 'running'" class="running-tip"><el-icon class="is-loading"><loading></loading></el-icon>正在执行，请稍候…</div>
+            <pre class="log-view" v-if="actionJob.output">{{ actionJob.output }}</pre>
+          </div>
+        </div>
+
+        <!-- ══════════ 设置 ══════════ -->
+        <div v-if="route.name === 'settings'">
+          <div class="panel">
+            <div class="panel-head"><h3>界面偏好</h3></div>
+            <div class="setting-row">
+              <div><div class="setting-title">自动刷新间隔</div><div class="setting-desc">看板与日志自动重新加载数据的频率，保存在当前浏览器</div></div>
+              <el-radio-group v-model="settings.interval" @change="onIntervalChange">
+                <el-radio-button :value="30">30 秒</el-radio-button>
+                <el-radio-button :value="60">60 秒</el-radio-button>
+                <el-radio-button :value="120">2 分钟</el-radio-button>
+                <el-radio-button :value="0">手动</el-radio-button>
+              </el-radio-group>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-title">主题</div><div class="setting-desc">浅色或深色外观</div></div>
+              <el-radio-group v-model="settings.theme">
+                <el-radio-button value="light">浅色</el-radio-button>
+                <el-radio-button value="dark">深色</el-radio-button>
+              </el-radio-group>
+            </div>
+          </div>
+          <div class="panel" style="margin-bottom:0">
+            <div class="panel-head"><h3>关于</h3></div>
+            <el-descriptions :column="2" border size="small">
+              <el-descriptions-item label="版本">{{ meta.version || '1.2.1' }}</el-descriptions-item>
+              <el-descriptions-item label="服务地址">{{ meta.host }}:{{ meta.port }}</el-descriptions-item>
+              <el-descriptions-item label="已运行">{{ fmtDuration(overview && overview.server_uptime_sec) }}</el-descriptions-item>
+              <el-descriptions-item label="数据源">state/dashboard_history.jsonl</el-descriptions-item>
+            </el-descriptions>
+            <el-alert class="sec-alert" type="warning" :closable="false" show-icon
+                      title="写接口没有鉴权，看板仅适合在局域网使用，请勿直接把端口暴露到公网。"></el-alert>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- 登录弹窗 -->
+  <el-dialog v-model="loginVisible" width="480px" :close-on-click-modal="false" align-center class="login-dialog">
+    <template v-slot:header>
+      <div class="login-head">
+        <div class="login-icon"><el-icon><user></user></el-icon></div>
+        <div>
+          <div class="login-title">微信扫码登录 WorkBuddy</div>
+          <div class="login-sub">与客户端一致的官方登录方式，扫码成功后自动保存账号（已有账号会更新凭据）</div>
+        </div>
+      </div>
+    </template>
+    <ol class="login-steps">
+      <li>点击下方按钮，在新窗口打开 WorkBuddy 官方登录页。</li>
+      <li>用微信扫一扫登录页上的二维码，并在手机上确认登录。</li>
+      <li>页面会自动检测登录结果并保存账号，无需手动填写任何 Token。</li>
+    </ol>
+    <el-button type="primary" size="large" class="login-main-btn" :loading="loginStarting" :disabled="loginPolling" @click="startWechatLogin">{{ loginBtnText }}</el-button>
+    <div v-if="loginMsg.text" class="login-msg" :class="loginMsg.kind">{{ loginMsg.text }}</div>
+    <div class="login-links" v-if="loginAuthUrl && !loginPolling">
+      <el-link type="primary" :href="loginAuthUrl" target="_blank" rel="noopener">重新打开登录页</el-link>
+    </div>
+    <template v-slot:footer>
+      <el-button @click="loginVisible = false">关闭</el-button>
+    </template>
+  </el-dialog>
+</div>
+
+<script src="assets/vendor/vue.global.prod.js"></script>
+<script src="assets/vendor/element-plus.full.min.js"></script>
+<script src="assets/vendor/element-plus-locale-zh-cn.min.js"></script>
+<script src="assets/vendor/chart.umd.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  // ── 纯函数工具 ────────────────────────────────
+  function pad2(n) { return n < 10 ? "0" + n : "" + n; }
+  function numOrNull(v) {
+    if (v === null || v === undefined || v === "" || typeof v === "boolean") return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  function fmtNum(v, digits) {
+    const n = numOrNull(v);
+    if (n === null) return "—";
+    return n.toLocaleString("zh-CN", { maximumFractionDigits: digits === undefined ? 2 : digits });
+  }
+  function fmtTs(ts) { return String(ts || "").slice(5, 16).replace("T", " "); }
+  function fmtDuration(sec) {
+    const n = numOrNull(sec);
+    if (n === null) return "—";
+    if (n < 60) return Math.round(n) + "s";
+    const m = Math.floor(n / 60), s = Math.round(n % 60);
+    return m + "m" + (s ? " " + s + "s" : "");
+  }
+  function fmtBytes(size) {
+    const n = numOrNull(size);
+    if (n === null) return "";
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / 1024 / 1024).toFixed(1) + " MB";
+  }
+  function fmtDateTime(ms) {
+    const n = numOrNull(ms);
+    if (n === null) return "—";
+    const d = new Date(n);
+    return pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  }
+  function fmtHM(ms) {
+    const d = new Date(Number(ms));
+    return pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  }
+  function parseCst(text) {
+    const raw = String(text || "").trim();
+    if (!raw) return null;
+    const iso = raw.indexOf("T") >= 0 ? raw : raw.replace(" ", "T");
+    const d = new Date(iso + (/([zZ]|[+-]\d\d:?\d\d)$/.test(iso) ? "" : "+08:00"));
+    return isNaN(d.getTime()) ? null : d;
+  }
+  function creditsOf(acct) {
+    const after = numOrNull(acct && acct.credits_after);
+    return after !== null ? after : numOrNull(acct && acct.credits_before);
+  }
+  function todayCheckinFor(history, nowIso, idx, name) {
+    const today = String(nowIso || "").slice(0, 10);
+    for (let i = (history || []).length - 1; i >= 0; i--) {
+      const rec = history[i];
+      if (String(rec.ts || "").slice(0, 10) !== today) continue;
+      const acct = (rec.accounts || []).find((a) => (a.idx === idx) || (name && a.name === name));
+      if (!acct) continue;
+      if (acct.checked_in === true || (acct.checkin && acct.checkin.today_checked_in === true)) return { checked: true, at: rec.ts };
+      if (acct.checked_in === false || (acct.checkin && acct.checkin.today_checked_in === false)) return { checked: false, at: rec.ts };
+    }
+    return { checked: false, at: null };
+  }
+  const STATUS_MAP = {
+    ok: { label: "正常", type: "success" },
+    pending_retry: { label: "待补签", type: "warning" },
+    retry_exhausted: { label: "补签耗尽", type: "danger" },
+    restricted: { label: "账号受限", type: "danger" },
+    channel_rejected: { label: "渠道拦截", type: "danger" },
+    enterprise: { label: "企业版", type: "warning" },
+    auth_error: { label: "凭据失效", type: "danger" },
+    error: { label: "异常中断", type: "danger" },
+    unknown: { label: "未知", type: "info" }
+  };
+  function statusInfo(rec, acct) {
+    const key = (acct && acct.status) || "unknown";
+    if (key === "ok" && rec && rec.mode === "sign-retry" && acct && acct.checked_in === true) {
+      return { label: "补签完成", type: "success" };
+    }
+    return STATUS_MAP[key] || { label: key, type: "warning" };
+  }
+  const MODE_MAP = {
+    full: { label: "全流程", type: "success" },
+    query: { label: "仅查询", type: "primary" },
+    "sign-retry": { label: "补签检查", type: "warning" }
+  };
+  const TASK_LABELS = {
+    checkin: "手动签到", travel: "伙伴旅行", lottery: "抽奖", blindbox: "盲盒",
+    redeem: "连签兑换", makeup: "补签卡", gift: "礼包补偿", badges: "徽章"
+  };
+  function modeInfo(mode) {
+    if (MODE_MAP[mode]) return MODE_MAP[mode];
+    const raw = String(mode || "");
+    if (raw.indexOf("task:") === 0) {
+      const label = raw.slice(5).split(",").map((c) => TASK_LABELS[c] || c).join("/");
+      return { label: label || "手动任务", type: "info" };
+    }
+    return { label: mode || "未知", type: "info" };
+  }
+  function tokenHealthInfo(state) {
+    if (state === "expired") return { label: "登录已过期", type: "danger" };
+    if (state === "access_expired") return { label: "AT 过期·可续期", type: "warning" };
+    return { label: "凭据有效", type: "success" };
+  }
+  function fmtDate(sec) {
+    const n = numOrNull(sec);
+    if (n === null) return "—";
+    const d = new Date(n * 1000);
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+  }
+  function fmtCountdown(diff) {
+    if (diff <= 0) return "即将执行";
+    const m = Math.round(diff / 60000);
+    if (m < 1) return "不到 1 分钟";
+    if (m < 60) return m + " 分钟后";
+    const h = Math.floor(m / 60), mm = m % 60;
+    if (h < 24) return h + " 小时" + (mm ? " " + mm + " 分钟" : "");
+    return Math.floor(h / 24) + " 天" + (h % 24 ? " " + (h % 24) + " 小时" : "");
+  }
+  function progressColor(pct) {
+    if (pct < 20) return "#d97706";
+    return "#0f766e";
+  }
+
+  const REDUCE_MOTION = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  // ── 全局图表实例（非响应式，Chart.js）──────────────────
+  const charts = {};
+  function paintChart(key, canvas, config) {
+    if (!canvas || !window.Chart) return;
+    let chart = charts[key];
+    if (chart && chart.canvas !== canvas) {
+      try { chart.destroy(); } catch (e) {}
+      chart = null;
+      delete charts[key];
+    }
+    if (!chart) {
+      chart = new window.Chart(canvas.getContext("2d"), config);
+      charts[key] = chart;
+    } else {
+      chart.data = config.data;
+      chart.options = config.options;
+      chart.update("none");
+    }
+  }
+
+  // ── 设置存取 ──────────────────────────────────
+  function loadSettings() {
+    const defaults = { interval: 60, theme: "light" };
+    try {
+      const raw = JSON.parse(localStorage.getItem("wbdash.settings") || "{}");
+      return {
+        interval: [0, 30, 60, 120].includes(Number(raw.interval)) ? Number(raw.interval) : defaults.interval,
+        theme: raw.theme === "dark" ? "dark" : "light"
+      };
+    } catch (e) { return defaults; }
+  }
+  const WX_LOGIN_STORAGE_KEY = "wbWechatLoginState";
+  const WX_LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
+  function fetchWithTimeout(url, options, timeoutMs) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    return fetch(url, Object.assign({}, options || {}, { signal: controller.signal }))
+      .finally(() => clearTimeout(timer));
+  }
+  function parseRoute() {
+    const h = location.hash || "";
+    let m = h.match(/^#\/account\/(\d+)$/);
+    if (m) return { name: "account", accountIdx: Number(m[1]), openAdd: false };
+    if (h === "#/history") return { name: "history", accountIdx: null, openAdd: false };
+    if (h === "#/ops") return { name: "ops", accountIdx: null, openAdd: false };
+    if (h === "#/operations") return { name: "operations", accountIdx: null, openAdd: false };
+    if (h === "#/settings") return { name: "settings", accountIdx: null, openAdd: false };
+    if (h === "#add") return { name: "overview", accountIdx: null, openAdd: true };
+    return { name: "overview", accountIdx: null, openAdd: false };
+  }
+
+  const app = Vue.createApp({
+    data() {
+      return {
+        loading: true,
+        error: "",
+        overview: null,
+        nowMs: Date.now(),
+        route: { name: "overview", accountIdx: null },
+        navOpen: false,
+        settings: loadSettings(),
+        trendRange: "all",
+        histFilter: { account: "all", mode: "all", status: "all" },
+        histPage: 1,
+        histPageSize: 15,
+        // 日志
+        logFile: "",
+        logLines: 200,
+        logWrap: false,
+        logData: null,
+        logError: "",
+        logLoading: false,
+        // 查询
+        querying: false,
+        // 操作中心
+        actionAccount: "all",
+        startingAction: "",
+        actionJob: null,
+        actionPollTimer: null,
+        actionFetching: false,
+        deletingAccount: false,
+        // 登录
+        loginVisible: false,
+        loginStarting: false,
+        loginPolling: false,
+        loginState: { timer: null, state: "", authUrl: "", startedAt: 0, pollCount: 0, networkErrors: 0, inFlight: false },
+        loginAuthUrl: "",
+        loginMsg: { text: "", kind: "info" }
+      };
+    },
+    computed: {
+      meta() { return (this.overview && this.overview.meta) || {}; },
+      history() { return (this.overview && this.overview.history) || []; },
+      scheduler() { return (this.overview && this.overview.scheduler) || {}; },
+      schedulerRunning() { return !!this.scheduler.running; },
+      schedulerPid() { return this.scheduler.pid || null; },
+      accounts() {
+        const history = this.history;
+        const nowIso = (this.overview && this.overview.now) || "";
+        const map = new Map();
+        history.forEach((rec) => {
+          (rec.accounts || []).forEach((acct) => {
+            const idx = acct.idx === null || acct.idx === undefined ? 99 : acct.idx;
+            let snap = map.get(idx);
+            if (!snap) {
+              snap = { idx, name: acct.name || ("账号" + idx), acct, rec, ts: rec.ts };
+              map.set(idx, snap);
+            }
+            if (acct.name) snap.name = acct.name;
+            if (creditsOf(acct) !== null || !snap.acct) { snap.acct = acct; snap.rec = rec; }
+            snap.ts = rec.ts;
+          });
+        });
+        const list = Array.from(map.values()).sort((a, b) => a.idx - b.idx);
+        list.forEach((s) => {
+          s.credits = creditsOf(s.acct);
+          s.level = s.acct.level;
+          s.today = todayCheckinFor(history, nowIso, s.idx, s.name);
+          s.status = s.acct.status || "ok";
+          s.expiryWarning = s.acct.expiry_warning || "";
+          s.expiryLine = s.acct.expiry_line || "";
+        });
+        return list;
+      },
+      selectedAccount() {
+        if (this.route.name !== "account") return null;
+        return this.accounts.find((a) => a.idx === this.route.accountIdx) || null;
+      },
+      selectedTokenHealth() {
+        const list = (this.overview && this.overview.token_health) || [];
+        return list.find((t) => t.idx === this.route.accountIdx) || null;
+      },
+      actionGroups() {
+        return [
+          { name: "常用操作", items: [
+            { code: "checkin", title: "手动签到", desc: "立即为所选账号签到领积分；瞬时失败会自动进入补签队列，稍后由调度器重试。" },
+            { code: "travel", title: "伙伴旅行领积分", desc: "派猫猫旅行并领取旅行奖励（脚本按官方状态判断是否可领，消耗/产出能量）。" },
+            { code: "refresh", title: "刷新 Token 续期", desc: "强制为所有账号续期登录 Token（--refresh），适合访问令牌临近过期时使用。", tag: "全部账号" }
+          ]},
+          { name: "互动玩法（其他可执行功能）", items: [
+            { code: "lottery", title: "抽奖", desc: "用掉当前剩余的抽奖次数。" },
+            { code: "blindbox", title: "盲盒", desc: "旅行状态空闲时消耗能量开盲盒。" },
+            { code: "redeem", title: "连签兑换", desc: "用连签天数兑换对应奖励。" },
+            { code: "makeup", title: "补签卡", desc: "使用补签卡补签。" },
+            { code: "gift", title: "礼包补偿", desc: "领取礼包与补偿奖励。" },
+            { code: "badges", title: "徽章", desc: "领取已获得的徽章奖励。" }
+          ]}
+        ];
+      },
+      actionJobStatus() {
+        const job = this.actionJob;
+        if (!job) return { label: "空闲", type: "info" };
+        if (job.status === "running") return { label: "执行中", type: "warning" };
+        if (job.status === "success") return { label: "成功", type: "success" };
+        return { label: "失败", type: "danger" };
+      },
+      actionRunning() {
+        return !!(this.actionJob && this.actionJob.status === "running");
+      },
+      actionJobAccountText() {
+        const job = this.actionJob;
+        if (!job) return "";
+        if (!job.idx) return "全部账号";
+        const a = this.accounts.find((x) => x.idx === job.idx);
+        return a ? a.name : ("账号" + job.idx);
+      },
+      actionHint() {
+        const job = this.actionJob;
+        if (!job || job.status === "running") return null;
+        const out = job.output || "";
+        if (/凭据失效|AT 为空|凭据缺失|token format error|续期失败/.test(out)) {
+          return { type: "error", text: "账号凭据已过期或失效：请到对应账号详情页点击「重新扫码登录」更新凭据。" };
+        }
+        if (/已排第|已排队|补签队列|签到瞬时失败/.test(out)) {
+          return { type: "warning", text: "签到未完成并已进入补签队列：调度器会在后续补签时间点（07:10–12:50 每 10 分钟）自动重试，也可稍后再次点击手动签到。" };
+        }
+        if (/账号受限（11140）/.test(out)) {
+          return { type: "error", text: "账号受限（11140），请先在官方客户端确认账号状态。" };
+        }
+        if (/企业版/.test(out)) {
+          return { type: "warning", text: "该账号为企业版，没有个人成长/签到体系。" };
+        }
+        if (job.action === "checkin" && job.status === "success" && /签到成功|今天已签到/.test(out)) {
+          return { type: "success", text: "签到完成：今天已签到或本次签到成功。" };
+        }
+        if (job.status === "failed") {
+          return { type: "error", text: "执行失败（退出码 " + job.rc + "），请查看下方输出或运行日志。" };
+        }
+        return null;
+      },
+      totalCredits() {
+        return this.accounts.reduce((sum, a) => sum + (a.credits !== null ? a.credits : 0), 0);
+      },
+      todaySummary() {
+        if (!this.accounts.length) return "—";
+        const todayStr = String((this.overview && this.overview.now) || "").slice(0, 10);
+        const hasToday = this.accounts.some((a) => a.today.at);
+        if (!hasToday) return "—";
+        const checked = this.accounts.filter((a) => a.today.at && a.today.checked).length;
+        return checked + " / " + this.accounts.length;
+      },
+      todaySummaryColor() {
+        if (this.todaySummary === "—") return "";
+        const checked = Number(String(this.todaySummary).split("/")[0].trim());
+        return checked === this.accounts.length ? "#15803d" : "#c2410c";
+      },
+      todaySummaryFoot() {
+        if (this.todaySummary === "—") return "今日暂无运行记录";
+        return "今日已签到账号 / 总账号";
+      },
+      maxStreak() {
+        let max = null;
+        this.accounts.forEach((a) => {
+          const v = numOrNull(a.acct.checkin_streak);
+          if (v !== null && (max === null || v > max)) max = v;
+        });
+        return max === null ? "—" : fmtNum(max, 0);
+      },
+      maxStreakAccount() {
+        let best = null, max = -1;
+        this.accounts.forEach((a) => {
+          const v = numOrNull(a.acct.checkin_streak);
+          if (v !== null && v > max) { max = v; best = a; }
+        });
+        return best ? "账号 " + best.name : "—";
+      },
+      globalAlerts() {
+        const alerts = [];
+        if (this.overview && this.overview.scheduler && !this.overview.scheduler.running) {
+          alerts.push({ type: "error", text: "调度器 wbdaily 未运行：定时签到与补签不会自动触发，请检查 runit 服务。" });
+        }
+        const thMap = {};
+        ((this.overview && this.overview.token_health) || []).forEach((t) => { thMap[t.idx] = t; });
+        this.accounts.forEach((a) => {
+          const th = thMap[a.idx];
+          if (th && th.state === "expired") {
+            alerts.push({ type: "error", text: a.name + "：登录凭据已过期，请到账号详情页点击「重新扫码登录」。" });
+          } else if (th && th.state === "access_expired") {
+            alerts.push({ type: "warning", text: a.name + "：访问令牌已过期，下次运行会自动续期，也可在操作中心刷新 Token。" });
+          }
+          if (a.expiryWarning) alerts.push({ type: "warning", text: a.name + "：" + String(a.expiryWarning).replace(/^⚠️\s*/, "") });
+          const st = statusInfo(a.rec, a.acct);
+          if (st.type === "danger") alerts.push({ type: "error", text: a.name + "：最近状态 " + st.label + "，请查看运行日志排查。" });
+          const ck = a.acct.checkin || {};
+          if (ck.active === false) {
+            alerts.push({ type: "warning", text: a.name + "：" + (ck.activity_name || "签到活动") + " 已结束，连续签到将中断。" });
+          } else if (ck.end_time) {
+            const end = parseCst(ck.end_time);
+            const now = parseCst(this.overview && this.overview.now);
+            if (end && now) {
+              const days = (end.getTime() - now.getTime()) / 86400000;
+              if (days >= 0 && days <= 7) {
+                alerts.push({ type: "warning", text: a.name + "：" + (ck.activity_name || "签到活动") + " 将在 " + Math.ceil(days) + " 天内结束（" + String(ck.end_time).slice(0, 10) + "）。" });
+              }
+            }
+          }
+        });
+        return alerts;
+      },
+      accountAlerts() {
+        const a = this.selectedAccount;
+        if (!a) return [];
+        const alerts = [];
+        const th = this.selectedTokenHealth;
+        if (th && th.state === "expired") {
+          alerts.push({ type: "error", text: "登录凭据已过期：请点击右上角「重新扫码登录」用微信扫码更新凭据（历史记录会保留）。" });
+        } else if (th && th.state === "access_expired") {
+          alerts.push({ type: "warning", text: "访问令牌已过期：下次运行会自动续期，也可到操作中心点「刷新 Token 续期」立即处理。" });
+        }
+        if (a.expiryWarning) alerts.push({ type: "warning", text: String(a.expiryWarning).replace(/^⚠️\s*/, "") });
+        const st = statusInfo(a.rec, a.acct);
+        if (st.type === "danger") alerts.push({ type: "error", text: "最近状态：" + st.label + "，请查看运行日志排查。" });
+        return alerts;
+      },
+      scheduleRows() {
+        const list = this.scheduler.schedule || [];
+        return list.map((item, i) => {
+          const at = parseCst(item.time);
+          const diff = at ? at.getTime() - this.nowMs : null;
+          return {
+            time: item.time, kind: item.kind, label: item.label, current: i === 0,
+            countdown: diff === null ? "" : fmtCountdown(diff)
+          };
+        });
+      },
+      recentRuns() {
+        return this.history.slice(-8).reverse();
+      },
+      // 扁平化：每条运行记录 × 每个账号 = 一行
+      historyRows() {
+        const rows = [];
+        this.history.forEach((rec, ri) => {
+          const list = (rec.accounts && rec.accounts.length) ? rec.accounts : [null];
+          list.forEach((acct, ai) => {
+            const a = acct || { status: "unknown", name: "" };
+            const idx = a.idx === null || a.idx === undefined ? null : a.idx;
+            rows.push({
+              key: (rec.ts || "") + "#" + ri + "#" + ai,
+              ts: rec.ts,
+              mode: rec.mode,
+              modeInfo: modeInfo(rec.mode),
+              idx,
+              name: a.name || (idx ? "账号" + idx : "—"),
+              statusInfo: statusInfo(rec, a),
+              credits: creditsOf(a),
+              delta: numOrNull(a.credits_delta),
+              duration: rec.duration_sec
+            });
+          });
+        });
+        return rows.sort((x, y) => String(y.ts).localeCompare(String(x.ts)) || ((x.idx || 0) - (y.idx || 0)));
+      },
+      accountHistoryRows() {
+        const idx = this.route.accountIdx;
+        return this.historyRows.filter((r) => r.idx === idx);
+      },
+      filteredHistoryRows() {
+        const f = this.histFilter;
+        return this.historyRows.filter((r) => {
+          if (f.account !== "all" && String(r.idx) !== f.account) return false;
+          if (f.mode === "task") {
+            if (String(r.mode || "").indexOf("task:") !== 0) return false;
+          } else if (f.mode !== "all" && r.mode !== f.mode) return false;
+          if (f.status !== "all") {
+            if (f.status === "异常") { if (r.statusInfo.type !== "danger") return false; }
+            else if (r.statusInfo.label !== f.status) return false;
+          }
+          return true;
+        });
+      },
+      pagedHistoryRows() {
+        const start = (this.histPage - 1) * this.histPageSize;
+        return this.filteredHistoryRows.slice(start, start + this.histPageSize);
+      },
+      // 账号详情派生
+      selectedPackages() {
+        const a = this.selectedAccount;
+        const pkgs = (a && a.acct && a.acct.credits_packages) || [];
+        return pkgs.map((p) => {
+          const total = numOrNull(p.total) || 0;
+          const remain = numOrNull(p.remain) || 0;
+          const used = numOrNull(p.used) || 0;
+          const pct = total > 0 ? Math.max(0, Math.min(100, remain / total * 100)) : 0;
+          return { name: p.name || "套餐", total, remain, used, pct };
+        });
+      },
+      checkin() { return (this.selectedAccount && this.selectedAccount.acct.checkin) || {}; },
+      rewardDayText() {
+        const ck = this.checkin;
+        if (ck.is_streak_day) return "今天是连签奖励日";
+        const n = numOrNull(ck.next_streak_day);
+        return n !== null && n > 0 ? "距下次奖励 " + fmtNum(n, 0) + " 天" : "—";
+      },
+      endTimeText() {
+        const ck = this.checkin;
+        if (!ck.end_time) return "—";
+        return ck.active === false ? "已结束（" + ck.end_time + "）" : String(ck.end_time).slice(0, 16);
+      },
+      taskSnapshot() {
+        const a = this.selectedAccount;
+        if (!a) return null;
+        const history = this.history;
+        for (let i = history.length - 1; i >= 0; i--) {
+          const rec = history[i];
+          const acct = (rec.accounts || []).find((x) => x.idx === a.idx && (numOrNull(x.total) || 0) > 0);
+          if (acct) return { rec, acct };
+        }
+        return null;
+      },
+      taskAcct() { return this.taskSnapshot ? this.taskSnapshot.acct : null; },
+      taskRec() { return this.taskSnapshot ? this.taskSnapshot.rec : null; },
+      taskDone() { return numOrNull(this.taskAcct && this.taskAcct.done) || 0; },
+      taskTotal() { return numOrNull(this.taskAcct && this.taskAcct.total) || 0; },
+      taskPct() {
+        if (!this.taskTotal) return 0;
+        return Math.max(0, Math.min(100, Math.round(this.taskDone / this.taskTotal * 100)));
+      },
+      taskRest() { return (this.taskAcct && this.taskAcct.rest) || []; },
+      taskChips() {
+        const source = (this.taskAcct && this.taskAcct.source_counts) || {};
+        const chips = [];
+        if (source.desktop !== undefined) chips.push("桌面 " + source.desktop);
+        if (source.mp !== undefined) chips.push("小程序 " + source.mp);
+        if (source.level !== undefined) chips.push("等级 " + source.level);
+        return chips;
+      },
+      // 日志
+      logFiles() { return (this.overview && this.overview.logs && this.overview.logs.files) || []; },
+      logText() {
+        if (this.logError) return "读取日志失败：" + this.logError;
+        if (!this.logData) return this.logLoading ? "加载中…" : "";
+        const lines = this.logData.lines || [];
+        return lines.length ? lines.join("\n") : "（日志为空）";
+      },
+      logMetaText() {
+        if (!this.logData) return "";
+        const lines = this.logData.lines || [];
+        return (this.logData.file || "") + " · " + fmtBytes(this.logData.size) + " · " + lines.length + " 行";
+      },
+      // 页面标题
+      pageTitle() {
+        if (this.route.name === "account") return this.selectedAccount ? this.selectedAccount.name : "账号详情";
+        if (this.route.name === "operations") return "操作中心";
+        if (this.route.name === "history") return "运行记录";
+        if (this.route.name === "ops") return "排程与日志";
+        if (this.route.name === "settings") return "设置";
+        return "总览";
+      },
+      pageSub() {
+        if (this.route.name === "account") return "账号详情 · 积分趋势 · 套餐 · 签到 · 成长任务";
+        if (this.route.name === "operations") return "手动签到、伙伴旅行领积分、抽奖等账号操作";
+        if (this.route.name === "history") return "全部运行记录，可按账号、模式与状态筛选";
+        if (this.route.name === "ops") return "调度器状态、下次排程与运行日志";
+        if (this.route.name === "settings") return "自动刷新频率与主题";
+        return "全部账号与全局运行状态";
+      },
+      refreshLabel() {
+        const v = this.settings.interval;
+        if (!v) return "手动刷新";
+        return "每 " + (v >= 60 ? (v / 60) + " 分钟" : v + " 秒") + "自动刷新";
+      },
+      // 图表数据
+      overviewTrendPoints() {
+        const byTs = new Map();
+        this.history.forEach((rec) => {
+          let sum = 0, n = 0;
+          (rec.accounts || []).forEach((a) => {
+            const v = creditsOf(a);
+            if (v !== null) { sum += v; n += 1; }
+          });
+          if (n > 0) {
+            const t = Date.parse(rec.ts || "");
+            byTs.set(isNaN(t) ? 0 : t, sum);
+          }
+        });
+        return Array.from(byTs.entries()).sort((a, b) => a[0] - b[0]);
+      },
+      accountTrendPoints() {
+        const idx = this.route.accountIdx;
+        const points = [];
+        this.history.forEach((rec) => {
+          const acct = (rec.accounts || []).find((a) => a.idx === idx);
+          if (!acct) return;
+          const v = creditsOf(acct);
+          if (v === null) return;
+          const t = Date.parse(rec.ts || "");
+          if (isNaN(t)) return;
+          points.push([t, v]);
+        });
+        points.sort((a, b) => a[0] - b[0]);
+        if (this.trendRange === "all") return points;
+        const span = { "7d": 7 * 86400000, "3d": 3 * 86400000, "1d": 86400000 }[this.trendRange] || Infinity;
+        const cutoff = this.nowMs - span;
+        return points.filter((p) => p[0] >= cutoff);
+      },
+      loginBtnText() {
+        if (this.loginPolling) return "等待微信扫码登录…";
+        return this.loginAuthUrl ? "重新发起微信扫码登录" : "打开官方登录页并扫码";
+      }
+    },
+    watch: {
+      "histFilter.account"() { this.histPage = 1; },
+      "histFilter.mode"() { this.histPage = 1; },
+      "histFilter.status"() { this.histPage = 1; },
+      "settings.theme"(val) { this.applyTheme(val); this.saveSettings(); this.$nextTick(() => this.paintVisibleCharts()); },
+      "route.name"(val) {
+        this.navOpen = false;
+        if (val === "ops") this.loadLog(true);
+        if (val === "operations") this.fetchActionStatus();
+        this.$nextTick(() => this.paintVisibleCharts());
+      },
+      "route.accountIdx"() { this.$nextTick(() => this.paintVisibleCharts()); },
+      trendRange() { this.$nextTick(() => this.paintAccountChart()); },
+      overview() { this.$nextTick(() => this.paintVisibleCharts()); }
+    },
+    mounted() {
+      this.applyRoute(parseRoute());
+      window.addEventListener("hashchange", this.onHashChange);
+      this.applyTheme(this.settings.theme);
+      this.startTimers();
+      this.loadOverview();
+      this.resumeWechatLogin();
+    },
+    beforeUnmount() {
+      window.removeEventListener("hashchange", this.onHashChange);
+      if (this.refreshTimer) clearInterval(this.refreshTimer);
+      if (this.clockTimer) clearInterval(this.clockTimer);
+      if (this.loginState.timer) clearInterval(this.loginState.timer);
+      if (this.actionPollTimer) clearInterval(this.actionPollTimer);
+      Object.keys(charts).forEach((k) => { try { charts[k].destroy(); } catch (e) {} delete charts[k]; });
+    },
+    methods: {
+      // ── 工具暴露给模板 ──
+      fmtTs, fmtNum, fmtDateTime, fmtDate, fmtDuration, parseCst, statusInfo, modeInfo, numOrNull, progressColor, tokenHealthInfo,
+      // ── 路由 ──
+      go(name, idx) {
+        if (name === "account") location.hash = "#/account/" + idx;
+        else location.hash = "#/" + name;
+        this.navOpen = false;
+      },
+      applyRoute(r) {
+        this.route = { name: r.name, accountIdx: r.accountIdx };
+        if (r.openAdd) {
+          this.openLoginDialog();
+          try { history.replaceState(null, "", "#/overview"); } catch (e) {}
+        }
+        if (r.name === "ops") this.$nextTick(() => this.loadLog(true));
+      },
+      onHashChange() { this.applyRoute(parseRoute()); },
+      onAccountRowClick(row) { this.go("account", row.idx); },
+      onHistoryPage(page) { this.histPage = page; },
+      // ── 设置 ──
+      saveSettings() {
+        try { localStorage.setItem("wbdash.settings", JSON.stringify(this.settings)); } catch (e) {}
+      },
+      applyTheme(theme) {
+        document.documentElement.classList.toggle("dark", theme === "dark");
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute("content", theme === "dark" ? "#11161d" : "#0f766e");
+      },
+      startTimers() {
+        this.startRefreshTimer();
+        if (this.clockTimer) clearInterval(this.clockTimer);
+        this.clockTimer = setInterval(() => { this.nowMs = Date.now(); }, 10000);
+      },
+      startRefreshTimer() {
+        if (this.refreshTimer) clearInterval(this.refreshTimer);
+        this.refreshTimer = null;
+        if (this.settings.interval > 0) {
+          this.refreshTimer = setInterval(() => {
+            this.loadOverview(true);
+            if (this.route.name === "ops") this.loadLog(true);
+          }, this.settings.interval * 1000);
+        }
+      },
+      onIntervalChange() {
+        this.saveSettings();
+        this.startRefreshTimer();
+      },
+      // ── 数据加载 ──
+      async loadOverview(silent) {
+        if (!silent) this.loading = true;
+        try {
+          const resp = await fetch("/api/overview", { cache: "no-store" });
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+          const data = await resp.json();
+          this.overview = data;
+          this.nowMs = Date.now();
+          this.error = "";
+          // 同步日志文件选择
+          const files = (data.logs && data.logs.files) || [];
+          if (!this.logFile || files.indexOf(this.logFile) === -1) {
+            this.logFile = (data.logs && data.logs.default) || files[0] || "";
+          }
+          if (this.route.name === "ops") this.loadLog(true);
+        } catch (err) {
+          this.error = (err && err.message) ? err.message : String(err);
+        } finally {
+          this.loading = false;
+        }
+      },
+      manualRefresh() {
+        this.loadOverview();
+        if (this.route.name === "ops") this.loadLog();
+      },
+      async triggerQuery() {
+        if (this.querying) return;
+        this.querying = true;
+        try {
+          const resp = await fetch("/api/query", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", cache: "no-store"
+          });
+          const data = await resp.json();
+          if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+          this.$message.success(data.message || "已在后台开始查询");
+          [3000, 8000, 15000, 30000].forEach((ms) => setTimeout(() => this.loadOverview(true), ms));
+        } catch (err) {
+          this.$message.warning((err && err.message) ? err.message : "触发查询失败");
+        } finally {
+          this.querying = false;
+        }
+      },
+      // ── 操作中心 / 账号管理 ──
+      async fetchActionStatus() {
+        if (this.actionFetching) return;
+        this.actionFetching = true;
+        try {
+          const resp = await fetch("/api/action-status", { cache: "no-store" });
+          const data = await resp.json();
+          if (data && data.job) {
+            this.actionJob = data.job;
+          } else if (this.actionJob && this.actionJob.status === "running") {
+            // 看板服务重启导致内存里的任务状态丢失
+            this.actionJob = Object.assign({}, this.actionJob, {
+              status: "failed", rc: -1,
+              output: "看板服务已重启，原任务状态丢失；请查看运行日志或重新执行。"
+            });
+          }
+          if (data && data.job && data.job.status === "running") {
+            if (!this.actionPollTimer) this.startActionPolling();
+          } else if (this.actionPollTimer) {
+            this.stopActionPolling();
+            this.loadOverview(true);
+          }
+        } catch (e) {
+        } finally {
+          this.actionFetching = false;
+        }
+      },
+      startActionPolling() {
+        this.stopActionPolling();
+        this.actionPollTimer = setInterval(() => this.fetchActionStatus(), 1500);
+      },
+      stopActionPolling() {
+        if (this.actionPollTimer) { clearInterval(this.actionPollTimer); this.actionPollTimer = null; }
+      },
+      async runAction(code) {
+        if (this.startingAction) return;
+        this.startingAction = code;
+        try {
+          const resp = await fetch("/api/actions", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: code, idx: this.actionAccount === "all" ? null : Number(this.actionAccount) }),
+            cache: "no-store"
+          });
+          const data = await resp.json();
+          if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+          if (data.job) this.actionJob = data.job;
+          this.$message.success(data.message || "已开始执行");
+          this.startActionPolling();
+          this.fetchActionStatus();
+        } catch (err) {
+          this.$message.warning((err && err.message) ? err.message : "启动操作失败");
+        } finally {
+          this.startingAction = "";
+        }
+      },
+      async askDeleteAccount() {
+        const a = this.selectedAccount;
+        if (!a) return;
+        try {
+          await this.$confirm(
+            "将移除账号 " + a.name + " 保存在本地的登录凭据（令牌池与 .env 中的对应条目），历史运行记录会保留。删除后需重新扫码登录才能再次使用，此操作不可恢复。",
+            "删除账号",
+            { confirmButtonText: "确认删除", cancelButtonText: "取消", type: "warning" }
+          );
+        } catch (e) { return; }
+        this.deletingAccount = true;
+        try {
+          const resp = await fetch("/api/accounts/" + a.idx, { method: "DELETE", cache: "no-store" });
+          const data = await resp.json();
+          if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+          this.$message.success(data.message || "已删除账号");
+          location.hash = "#/overview";
+          await this.loadOverview(true);
+          this.$nextTick(() => this.paintVisibleCharts());
+        } catch (err) {
+          this.$message.error((err && err.message) ? err.message : "删除账号失败");
+        } finally {
+          this.deletingAccount = false;
+        }
+      },
+      async loadLog(silent) {
+        const name = this.logFile || (this.overview && this.overview.logs && this.overview.logs.default) || "";
+        if (!name) { this.logData = { file: "", size: 0, lines: [] }; return; }
+        if (!silent) this.logLoading = true;
+        try {
+          const resp = await fetch("/api/logs?lines=" + this.logLines + "&file=" + encodeURIComponent(name), { cache: "no-store" });
+          const data = await resp.json();
+          if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+          this.logData = data;
+          this.logError = "";
+        } catch (err) {
+          this.logError = (err && err.message) ? err.message : String(err);
+        } finally {
+          this.logLoading = false;
+        }
+      },
+      // ── 图表（Chart.js）──
+      chartPalette() {
+        const dark = this.settings.theme === "dark";
+        return dark
+          ? { line: "#2dd4bf", fill: "rgba(45,212,191,0.16)", axis: "#7f8b99", grid: "rgba(127,139,153,0.18)", tipBg: "#1c242e", tipBorder: "#2f3a46", tipText: "#d9e0e8" }
+          : { line: "#0f766e", fill: "rgba(15,118,110,0.12)", axis: "#8a94a0", grid: "#eceff2", tipBg: "#ffffff", tipBorder: "#e4e8ec", tipText: "#1f2d36" };
+      },
+      buildLineConfig(points, tipLabel) {
+        const c = this.chartPalette();
+        const labels = points.map((p) => fmtDateTime(p[0]));
+        const values = points.map((p) => p[1]);
+        const vMin = Math.min.apply(null, values), vMax = Math.max.apply(null, values);
+        const span = vMax - vMin;
+        let yDigits = span >= 100 ? 0 : (span >= 10 ? 1 : 2);
+        const yScale = {
+          grid: { color: c.grid },
+          border: { display: false },
+          ticks: { color: c.axis, font: { size: 11 }, maxTicksLimit: 5, callback: function (value) { return fmtNum(value, yDigits); } }
+        };
+        if (span < 2) {
+          // 数据几乎不变时给一个最小显示区间，否则刻度会全挤成同一个数
+          const pad = Math.max(1, Math.abs(vMax || 0) * 0.02);
+          yScale.suggestedMin = vMin - pad;
+          yScale.suggestedMax = vMax + pad;
+          yDigits = 2;
+        } else {
+          yScale.grace = "8%";
+        }
+        return {
+          type: "line",
+          data: {
+            labels: labels,
+            datasets: [{
+              label: tipLabel,
+              data: points.map((p) => p[1]),
+              borderColor: c.line,
+              backgroundColor: c.fill,
+              fill: true,
+              tension: 0.25,
+              borderWidth: 2,
+              pointRadius: points.length <= 24 ? 3 : 0,
+              pointHoverRadius: 5,
+              pointBackgroundColor: c.line,
+              pointBorderColor: c.line
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            animation: REDUCE_MOTION ? false : { duration: 220 },
+            interaction: { mode: "index", intersect: false },
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                backgroundColor: c.tipBg,
+                borderColor: c.tipBorder,
+                borderWidth: 1,
+                titleColor: c.tipText,
+                bodyColor: c.tipText,
+                displayColors: false,
+                padding: 10,
+                callbacks: {
+                  title: function (items) { return labels[items[0].dataIndex] || ""; },
+                  label: function (item) { return tipLabel + "：" + fmtNum(item.parsed.y) + " 分"; }
+                }
+              }
+            },
+            scales: {
+              x: {
+                grid: { display: false },
+                border: { color: c.grid },
+                ticks: { color: c.axis, font: { size: 11 }, maxTicksLimit: 6, maxRotation: 0, autoSkip: true }
+              },
+              y: yScale
+            }
+          }
+        };
+      },
+      paintVisibleCharts() {
+        if (this.route.name === "overview") this.paintOverviewChart();
+        if (this.route.name === "account") this.paintAccountChart();
+      },
+      paintOverviewChart() {
+        const el = this.$refs.overviewChart;
+        if (!el || !this.overviewTrendPoints.length) return;
+        paintChart("overview", el, this.buildLineConfig(this.overviewTrendPoints, "全部账号合计"));
+      },
+      paintAccountChart() {
+        const el = this.$refs.accountChart;
+        if (!el || !this.accountTrendPoints.length) return;
+        paintChart("account", el, this.buildLineConfig(this.accountTrendPoints, "该账号剩余积分"));
+      },
+      // ── 添加账号（官方微信扫码）──
+      openLoginDialog() {
+        this.loginVisible = true;
+        if (!this.loginPolling) {
+          if (!this.loginMsg.text || this.loginMsg.kind === "success") {
+            this.loginMsg = { text: "", kind: "info" };
+          }
+          this.loginAuthUrl = this.loginAuthUrl || "";
+        }
+      },
+      setLoginMsg(text, kind) {
+        this.loginMsg = { text: text || "", kind: kind || "info" };
+      },
+      stopLoginPolling() {
+        if (this.loginState.timer) {
+          clearInterval(this.loginState.timer);
+          this.loginState.timer = null;
+        }
+        this.loginPolling = false;
+      },
+      saveWxLoginState() {
+        try {
+          sessionStorage.setItem(WX_LOGIN_STORAGE_KEY, JSON.stringify({
+            state: this.loginState.state, authUrl: this.loginState.authUrl, startedAt: this.loginState.startedAt
+          }));
+        } catch (e) {}
+      },
+      clearWxLoginState() {
+        try { sessionStorage.removeItem(WX_LOGIN_STORAGE_KEY); } catch (e) {}
+      },
+      startPolling() {
+        this.loginPolling = true;
+        this.loginState.timer = setInterval(() => this.pollWechatLogin(), 2000);
+      },
+      async startWechatLogin() {
+        if (this.loginPolling) return;
+        this.stopLoginPolling();
+        const popup = window.open("about:blank", "workbuddyWechatLogin", "width=560,height=780,scrollbars=yes,resizable=yes");
+        this.loginStarting = true;
+        this.loginAuthUrl = "";
+        this.setLoginMsg("正在创建 WorkBuddy 官方登录会话…", "info");
+        let data;
+        try {
+          const resp = await fetchWithTimeout("/api/login/wechat/start", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", cache: "no-store"
+          }, 25000);
+          data = await resp.json();
+          if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+        } catch (err) {
+          if (popup) { try { popup.close(); } catch (e) {} }
+          this.loginStarting = false;
+          this.setLoginMsg(err && err.name === "AbortError" ? "创建登录会话超时，请重试" : ((err && err.message) || "创建登录会话失败"), "error");
+          return;
+        }
+        this.loginStarting = false;
+        this.loginState.state = data.state;
+        this.loginState.authUrl = data.auth_url;
+        this.loginState.startedAt = Date.now();
+        this.loginState.pollCount = 0;
+        this.loginState.networkErrors = 0;
+        this.loginState.inFlight = false;
+        this.loginAuthUrl = data.auth_url;
+        this.saveWxLoginState();
+        if (popup) {
+          try {
+            popup.location.href = data.auth_url;
+            popup.focus();
+          } catch (e) {
+            window.open(data.auth_url, "workbuddyWechatLogin", "width=560,height=780,scrollbars=yes,resizable=yes");
+          }
+          this.setLoginMsg("已打开官方登录页，请用微信扫码并确认登录；本页面会自动检测结果…", "info");
+        } else {
+          this.setLoginMsg("浏览器拦截了新窗口，请点击下方「重新打开登录页」完成微信扫码。", "warning");
+        }
+        this.startPolling();
+      },
+      async pollWechatLogin() {
+        const st = this.loginState;
+        if (!this.loginPolling || !st.state || st.inFlight) return;
+        st.pollCount += 1;
+        if (Date.now() - st.startedAt > WX_LOGIN_TIMEOUT_MS) {
+          this.stopLoginPolling();
+          this.clearWxLoginState();
+          this.loginAuthUrl = "";
+          this.setLoginMsg("等待登录超时，请重新发起微信扫码登录。", "error");
+          return;
+        }
+        st.inFlight = true;
+        let resp, data;
+        try {
+          resp = await fetchWithTimeout("/api/login/wechat/poll", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ state: st.state }), cache: "no-store"
+          }, 20000);
+          data = await resp.json();
+        } catch (err) {
+          st.inFlight = false;
+          st.networkErrors += 1;
+          if (st.networkErrors >= 3) {
+            this.stopLoginPolling();
+            this.clearWxLoginState();
+            this.loginAuthUrl = "";
+            this.setLoginMsg("查询登录结果失败，请检查看板服务后重试。", "error");
+          }
+          return;
+        }
+        st.inFlight = false;
+        st.networkErrors = 0;
+        if (data.ok && data.status === "pending") {
+          if (st.pollCount % 5 === 0 && this.loginVisible) {
+            this.setLoginMsg("已打开官方登录页，等待微信扫码确认…（5 分钟内有效）", "info");
+          }
+          return;
+        }
+        if (data.ok && data.status === "success") {
+          this.stopLoginPolling();
+          this.clearWxLoginState();
+          st.state = "";
+          st.authUrl = "";
+          this.loginAuthUrl = "";
+          const okMsg = data.message || "登录成功，账号已保存。";
+          this.setLoginMsg(okMsg, "success");
+          this.$message.success(okMsg);
+          [4000, 12000, 22000, 45000, 70000].forEach((ms) => setTimeout(() => this.loadOverview(true), ms));
+          return;
+        }
+        this.stopLoginPolling();
+        this.clearWxLoginState();
+        this.loginAuthUrl = "";
+        this.setLoginMsg(data.error || "登录失败，请重新扫码", "error");
+      },
+      resumeWechatLogin() {
+        let saved = null;
+        try { saved = JSON.parse(sessionStorage.getItem(WX_LOGIN_STORAGE_KEY) || "null"); } catch (e) { saved = null; }
+        if (!saved || !saved.state || !saved.startedAt) return;
+        if (Date.now() - saved.startedAt > WX_LOGIN_TIMEOUT_MS) {
+          this.clearWxLoginState();
+          return;
+        }
+        this.loginState.state = saved.state;
+        this.loginState.authUrl = saved.authUrl || "";
+        this.loginState.startedAt = saved.startedAt;
+        this.loginState.pollCount = 0;
+        this.loginState.networkErrors = 0;
+        this.loginState.inFlight = false;
+        this.loginAuthUrl = saved.authUrl || "";
+        this.setLoginMsg("正在继续等待微信扫码登录…", "info");
+        this.startPolling();
+        if (this.$message) this.$message.info("正在继续等待微信扫码登录…");
+      }
+    }
+  });
+
+  // 轻量内置图标（避免加载整包图标库，节省手机端流量）
+  const ICON_PATHS = {
+    CircleCheck: '<circle cx="12" cy="12" r="9"/><path d="m8.2 12.4 2.6 2.6 5-5.4"/>',
+    Odometer: '<path d="M4 17a8 8 0 1 1 16 0"/><path d="m12 13 3.5-3.5"/><circle cx="12" cy="13" r="1.4"/>',
+    User: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20c.8-3.6 3.8-5.5 7.5-5.5s6.7 1.9 7.5 5.5"/>',
+    Plus: '<path d="M12 5v14M5 12h14"/>',
+    Tickets: '<path d="M4 7.5A1.5 1.5 0 0 1 5.5 6h13A1.5 1.5 0 0 1 20 7.5v2a2.5 2.5 0 0 0 0 5v2A1.5 1.5 0 0 1 18.5 18h-13A1.5 1.5 0 0 1 4 16.5v-2a2.5 2.5 0 0 0 0-5z"/><path d="M12 8v8"/>',
+    Monitor: '<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.5V20"/>',
+    Setting: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.08a1.7 1.7 0 0 0 1-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.56h.08a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.08a1.7 1.7 0 0 0 1.56 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/>',
+    Menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+    Timer: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2.5h6"/>',
+    Refresh: '<path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 4v7h-7"/>',
+    Coin: '<ellipse cx="12" cy="7" rx="7" ry="3"/><path d="M5 7v5c0 1.7 3.1 3 7 3s7-1.3 7-3V7"/><path d="M5 12v5c0 1.7 3.1 3 7 3s7-1.3 7-3v-5"/>',
+    Trophy: '<path d="M8 4h8v5a4 4 0 0 1-8 0z"/><path d="M8 5H5a3 3 0 0 0 3 4M16 5h3a3 3 0 0 1-3 4M12 13v4M8.5 20h7M10 17h4"/>',
+    Medal: '<circle cx="12" cy="9" r="6"/><path d="m8.5 14-1.5 7 5-2.6 5 2.6-1.5-7"/>',
+    Operation: '<path d="M13 2 4 14h6l-1 8 9-12h-6z"/>',
+    Delete: '<path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M10 11v6M14 11v6"/>',
+    Loading: '<path d="M12 3a9 9 0 1 0 9 9"/>'
+  };
+  for (const [name, inner] of Object.entries(ICON_PATHS)) {
+    app.component(name, {
+      template: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + inner + "</svg>"
+    });
+  }
+  app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
+  app.mount("#app");
+  var bootEl = document.getElementById("boot");
+  if (bootEl) bootEl.remove();
+})();
+</script>
+</body>
+</html>
