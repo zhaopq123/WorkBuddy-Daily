@@ -5343,30 +5343,32 @@ _CAMPAIGN_APP_PENDING_CLEANUP = []
 
 
 def _campaign_app_cleanup(meta, log):
-    """尽力删除 App 云端会话，返回是否删成功。"""
+    """尽力删除 App 云端会话，返回是否删成功。
+
+    2026-12-17 实测：只有 `POST /v2/as/conversations/{id}/delete` 有效（返回 code=0），
+    且必须用账号的 access_token（App 身份头）——此前用会话下发的 box token 调
+    delete/close 全部失败，导致问候会话在手机端越积越多。
+    """
     sid = str(meta.get("id") or meta.get("sessionId") or "")
     tok = str(meta.get("token") or "")
     uid = str(meta.get("uid") or "")
-    if not sid:
+    if not sid or not tok:
         return False
     sess = requests.Session()
     sess.trust_env = False
-    attempts = (
-        ("POST", CAMPAIGN_APP_HOST + "/v2/as/conversations/%s/delete" % sid),
-        ("DELETE", CAMPAIGN_APP_HOST + "/v2/as/conversations/%s" % sid),
-        ("POST", CAMPAIGN_APP_HOST + "/v2/as/conversations/%s/close" % sid),
-    )
-    for method, url in attempts:
+    try:
+        resp = sess.post(
+            CAMPAIGN_APP_HOST + "/v2/as/conversations/%s/delete" % sid,
+            headers=_campaign_app_headers(tok, uid), json={}, timeout=20, verify=True)
         try:
-            kwargs = {"headers": _campaign_app_headers(tok, uid), "timeout": 20, "verify": True}
-            if method == "POST":
-                kwargs["json"] = {}
-            resp = sess.request(method, url, **kwargs)
-            if resp.status_code < 300:
-                log("      🧹 已清理 App 会话 %s" % sid[:12])
-                return True
+            payload = resp.json() or {}
         except Exception:
-            continue
+            payload = {}
+        if resp.status_code < 300 and payload.get("code") in (0, None):
+            log("      🧹 已清理 App 会话 %s" % sid[:12])
+            return True
+    except Exception:
+        pass
     log("      ⚠️ App 会话清理未成功（不影响任务到账）")
     return False
 
@@ -5407,10 +5409,11 @@ def _campaign_app_chat(s, uid, nick, log, prompt=None):
             log("      ✗ 建会话失败：boxUrl 不是受信任的 HTTPS 官方域名")
             return False
         # 记下会话元信息，等判据轮询完再清理（见 _campaign_app_cleanup）。
+        # 清理接口要用账号 access_token（box token 调 delete 会失败），这里存 token。
         # 用 globals().setdefault 兜底：单测按源码装载该函数时，模块级列表不在命名空间里。
         globals().setdefault("_CAMPAIGN_APP_PENDING_CLEANUP", []).append({
             "id": sess.get("id") or sess.get("conversationId") or sess.get("sessionId") or "",
-            "token": box_tok, "uid": uid,
+            "token": token, "uid": uid,
         })
         info = {"ideType": "WorkBuddy_APP", "ideName": "app_cloud", "ideVersion": "2.8.0",
                 "extName": "WorkBuddy_APP", "extVersion": "2.8.0",
