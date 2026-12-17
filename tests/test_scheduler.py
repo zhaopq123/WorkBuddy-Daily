@@ -21,9 +21,14 @@ class SchedulerTests(unittest.TestCase):
         jobs = scheduler.jobs_at(datetime(2026, 1, 1, 7, 10))
         self.assertEqual(jobs[0][0], "retry")
         self.assertEqual(jobs[0][2], ["--sign-retry-only"])
-        self.assertEqual(scheduler.jobs_at(datetime(2026, 1, 1, 7, 5)), [])
+        # Buddy 轻量巡检：每小时 :05 / :25 / :45，不与整点全流程或 10 分钟补签撞车
+        buddy = scheduler.jobs_at(datetime(2026, 1, 1, 7, 5))
+        self.assertEqual(buddy[0][0], "buddy")
+        self.assertEqual(buddy[0][2], ["--buddy-tick"])
+        self.assertEqual(scheduler.jobs_at(datetime(2026, 1, 1, 13, 25))[0][0], "buddy")
         self.assertEqual(scheduler.jobs_at(datetime(2026, 1, 1, 12, 50))[0][0], "retry")
         self.assertEqual(scheduler.jobs_at(datetime(2026, 1, 1, 13, 10)), [])
+        self.assertEqual(scheduler.jobs_at(datetime(2026, 1, 1, 13, 45))[0][0], "buddy")
 
     def test_retry_times_skip_full_slots(self):
         self.assertNotIn((7, 0), scheduler.RETRY_TIMES)
@@ -33,15 +38,17 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(len(scheduler.RETRY_TIMES), 34)
 
     def test_upcoming_runs_sorted_and_rolls_to_next_day(self):
-        rows = scheduler.upcoming_runs(datetime(2026, 1, 1, 23, 45), limit=6)
+        rows = scheduler.upcoming_runs(datetime(2026, 1, 1, 23, 45), limit=8)
         times = [row["time"] for row in rows]
         self.assertEqual(times, sorted(times))
-        self.assertEqual(rows[0]["time"], "2026-01-02 07:00")
-        self.assertEqual(rows[1]["time"], "2026-01-02 07:10")
+        self.assertEqual(rows[0]["time"], "2026-01-02 00:05")
+        self.assertEqual(rows[0]["kind"], "buddy")
+        self.assertIn("2026-01-02 07:00", times)
 
     def test_watchdog_limits_defined(self):
         self.assertIn("full", scheduler.MAX_RUNTIME)
         self.assertIn("retry", scheduler.MAX_RUNTIME)
+        self.assertIn("buddy", scheduler.MAX_RUNTIME)
         self.assertGreater(scheduler.MAX_RUNTIME["full"], scheduler.MAX_RUNTIME["retry"])
         # 3 账号全流程实测约 25-30 分钟，上限不能低于 30 分钟，否则会把正常全流程误杀
         self.assertGreaterEqual(scheduler.MAX_RUNTIME["full"], 30 * 60)

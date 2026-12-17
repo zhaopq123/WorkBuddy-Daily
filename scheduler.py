@@ -11,6 +11,7 @@ crond 服务也可能长期处于 down 状态。因此这里自己按 10 秒轮�
   07:00 / 12:00   全流程（run.sh）
   23:30           夜猫子窗口全流程（run.sh）
   07:10-12:50     每 10 分钟 --sign-retry-only（跳过 07:00 / 12:00，避免与全流程并发）
+  每小时 :05 / :25 / :45  --buddy-tick（Buddy 轻量巡检：领旅行礼物 / 开盲盒 / 重新派出）
 日志：
   logs/cron.log       任务输出（与原 crontab 的 >> logs/cron.log 同路径）
   logs/scheduler.log  调度器自身日志（触发 / 跳过 / 轮转 / 异常）
@@ -32,6 +33,8 @@ PID_FILE = os.path.join(STATE_DIR, "scheduler.pid")
 FULL_TIMES = ((7, 0), (12, 0), (23, 30))
 RETRY_HOURS = (7, 12)
 RETRY_STEP_MINUTES = 10
+# Buddy 轻量巡检：每 20 分钟一次（:05 / :25 / :45），避开整点全流程与 10 分钟补签时刻
+BUDDY_MINUTES = (5, 25, 45)
 POLL_SECONDS = 10
 LOG_ROTATE_BYTES = 5 * 1024 * 1024
 LOG_KEEP_LINES = 3000
@@ -41,7 +44,7 @@ LOG_KEEP_LINES = 3000
 # 连续在 23:30 / 07:00 杀掉跑到账号3的全流程）。
 # 2026-12-16 曾出现全流程卡死在网络读（线程阻塞 unix_stream_read_generic），
 # 而 launch() 会因「全流程仍在运行」永久跳过后续补签，故这里仍需兜底上限。
-MAX_RUNTIME = {"full": 45 * 60, "retry": 5 * 60}
+MAX_RUNTIME = {"full": 45 * 60, "retry": 5 * 60, "buddy": 3 * 60}
 # 到点任务若因并发保护（手动查询/操作刚好在跑）启动失败，在此宽限期内继续重试；
 # 超过宽限期仍无法启动才放弃，避免整点全流程被一次手动查询撞掉。
 LAUNCH_GRACE_SECONDS = 5 * 60
@@ -78,6 +81,8 @@ def jobs_at(now):
         return [("full", label, [])]
     if hm in RETRY_TIMES:
         return [("retry", "签到补签", ["--sign-retry-only"])]
+    if now.minute in BUDDY_MINUTES:
+        return [("buddy", "Buddy 巡检", ["--buddy-tick"])]
     return []
 
 
@@ -99,6 +104,15 @@ def upcoming_runs(now=None, limit=6):
     if RETRY_TIMES:
         next_retry = min(next_at(hm) for hm in RETRY_TIMES)
         items.append((next_retry, "retry", "签到补签"))
+    if BUDDY_MINUTES:
+        buddy_cands = []
+        for hour in range(24):
+            for minute in BUDDY_MINUTES:
+                at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+                if at <= now:
+                    at += timedelta(days=1)
+                buddy_cands.append(at)
+        items.append((min(buddy_cands), "buddy", "Buddy 巡检"))
     items.sort(key=lambda item: item[0])
     return [{"time": at.strftime("%Y-%m-%d %H:%M"), "kind": kind, "label": label}
             for at, kind, label in items[:limit]]
@@ -178,6 +192,12 @@ def launch(kind, label, args, running, quiet=False):
             if not quiet:
                 _log("SKIP %s: 全流程正在运行 pid=%s" % (label, full.pid))
             return False
+    if kind == "buddy":
+        full = running.get("full")
+        if full is not None and full.poll() is None:
+            if not quiet:
+                _log("SKIP %s: 全流程正在运行 pid=%s" % (label, full.pid))
+            return False
     if external_task_running():
         if not quiet:
             _log("SKIP %s: 检测到其它 workbuddy_daily.py 正在运行" % label)
@@ -248,6 +268,13 @@ def main():
                                 "first": time.time(), "attempts": 0}
             for key in list(pending):
                 item = pending[key]
+                if item["kind"] == "buddy":
+                    full = running.get("full")
+                    if full is not None and full.poll() is None:
+                        # 全流程自身会做 Buddy 巡检，无需补跑
+                        done.add(key)
+                        pending.pop(key, None)
+                        continue
                 quiet = item["attempts"] > 0
                 item["attempts"] += 1
                 if launch(item["kind"], item["label"], item["args"], running, quiet=quiet):
