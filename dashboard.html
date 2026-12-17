@@ -2025,7 +2025,7 @@
           resp = await fetchWithTimeout("/api/login/wechat/poll", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ state: st.state }), cache: "no-store"
-          }, 20000);
+          }, 40000);
           data = await resp.json();
         } catch (err) {
           st.inFlight = false;

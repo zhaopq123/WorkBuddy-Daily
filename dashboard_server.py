@@ -379,9 +379,11 @@ def wechat_login_poll(state):
             _LOGIN_SESSIONS.pop(state, None)
             return 400, {"ok": False, "error": "登录会话已过期，请重新发起扫码"}
     try:
+        # 上游 auth/token 是长轮询接口（实测单次可挂 15–18 秒才返回 11217），
+        # 读超时必须明显大于这个时长，否则会被误判成网络失败。
         resp = _wb_requests().get(
             AUTH_TOKEN_URL, params={"state": state},
-            headers=_auth_headers(), timeout=15, verify=False)
+            headers=_auth_headers(), timeout=30, verify=False)
         payload = resp.json()
     except Exception as exc:
         # 上游网络抖动/超时属于可重试错误，前端会继续轮询而不是直接结束登录会话
