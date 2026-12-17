@@ -5588,6 +5588,11 @@ def t_campaigns(s, uid, nick, log):
             if kind in ("app", "desktop"):
                 # app：真跑一轮云端对话；desktop：一条桌面域埋点。两者判据都是
                 # 异步落库，单发一次后长轮询，绝不重发（多发会被判异常）。
+                if kind == "app" and os.getenv("WORKBUDDY_SKIP_CAMPAIGN_APP", "0").strip().lower() not in ("0", "false", "no", "off", ""):
+                    # 2026-12-17：该任务判据长期不落库，且每次全流程都会新建一条
+                    # 云端会话（手机端云电脑任务列表刷屏）→ 支持配置后彻底跳过。
+                    log("      ⏭️ %s: WORKBUDDY_SKIP_CAMPAIGN_APP 已开启，跳过（不产生云端对话）" % task["label"])
+                    continue
                 if not _campaign_fire(s, uid, nick, spec, task, log):
                     log("      ⚠️ %s: 触发失败，下轮重试" % task["label"])
                     continue

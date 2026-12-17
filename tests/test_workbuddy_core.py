@@ -3726,6 +3726,16 @@ class CampaignTaskTests(unittest.TestCase):
         self.assertNotIn(("campaign_starbucks_2026", "app"), claims)
         self.assertTrue(any("触发失败" in line and "App" in line for line in logs))
 
+    def test_app_task_skipped_when_env_enabled(self):
+        """WORKBUDDY_SKIP_CAMPAIGN_APP=1 时不再新建云端会话，也不领该项奖励。"""
+        claims, fired, logs = [], [], []
+        module = self._harness(self._blank_state(), claims, fired)
+        with mock.patch.dict(os.environ, {"WORKBUDDY_SKIP_CAMPAIGN_APP": "1"}):
+            module["t_campaigns"](object(), "uid", "nick", logs.append)
+        self.assertNotIn(("campaign_starbucks_2026", "app"), fired)
+        self.assertNotIn(("campaign_starbucks_2026", "app"), claims)
+        self.assertTrue(any("跳过" in line and "App" in line for line in logs))
+
     def test_claimed_task_is_skipped(self):
         state = self._blank_state()
         for camp_rows in state.values():

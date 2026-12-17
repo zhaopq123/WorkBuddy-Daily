@@ -61,6 +61,8 @@ WORKBUDDY_STATE_DIR=$PWD/state python3 dashboard_server.py
 | `WBDASH_PORT` | `8091` | 监听端口 |
 | `WORKBUDDY_STATE_DIR` | `./state` | 状态目录（与主脚本共用） |
 
+> 建议在 `.env` 里加 `WORKBUDDY_SKIP_CAMPAIGN_APP=1`：跳过活动任务「解锁 App 强大能力」。该任务会真跑一轮 App 云端对话（prompt 固定「你只需要回复"Hi"」），判据长期不落库，且会在手机端「云电脑」任务列表留下问候会话（`Respond with Hi` 等）；开启后不再产生对话，也不领该项活动积分。
+
 ### 3. 启动调度器
 
 ```bash
