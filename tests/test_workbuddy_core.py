@@ -4200,6 +4200,50 @@ class CampaignEventShapeTests(unittest.TestCase):
         self.assertEqual(1, len(session.posts))
         self.assertTrue(any("受信任" in line for line in logs))
 
+    def test_app_cleanup_uses_account_token_and_delete_endpoint(self):
+        class CleanupSession:
+            instances = []
+
+            def __init__(self):
+                self.trust_env = True
+                self.posts = []
+                CleanupSession.instances.append(self)
+
+            def post(self, url, **kwargs):
+                self.posts.append((url, kwargs))
+                return FakeResponse(200, {"code": 0, "msg": "OK"})
+
+        module = load_functions(
+            "_campaign_app_headers", "_campaign_app_cleanup",
+            requests=types.SimpleNamespace(Session=CleanupSession),
+            CAMPAIGN_APP_HOST="https://copilot.tencent.com",
+        )
+        logs = []
+        ok = module["_campaign_app_cleanup"](
+            {"id": "2133412997302611968", "token": "access-token", "uid": "uid-9"},
+            logs.append)
+        self.assertTrue(ok, logs)
+        url, kwargs = CleanupSession.instances[0].posts[0]
+        self.assertEqual(
+            url,
+            "https://copilot.tencent.com/v2/as/conversations/2133412997302611968/delete")
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer access-token")
+        self.assertTrue(any("已清理 App 会话" in line for line in logs))
+
+        class FailSession(CleanupSession):
+            def post(self, url, **kwargs):
+                return FakeResponse(500, {"code": 500})
+
+        module2 = load_functions(
+            "_campaign_app_headers", "_campaign_app_cleanup",
+            requests=types.SimpleNamespace(Session=FailSession),
+            CAMPAIGN_APP_HOST="https://copilot.tencent.com",
+        )
+        logs2 = []
+        self.assertFalse(module2["_campaign_app_cleanup"](
+            {"id": "x", "token": "t", "uid": "u"}, logs2.append))
+        self.assertTrue(any("清理未成功" in line for line in logs2))
+
     @staticmethod
     def _mask_phone(number):
         return number[:1] + "*" * (len(number) - 2) + number[-1:]
