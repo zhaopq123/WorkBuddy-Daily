@@ -2039,6 +2039,19 @@
           return;
         }
         st.inFlight = false;
+        if (!data.ok && (resp.status >= 500 || data.retryable)) {
+          // 上游网络抖动/超时：继续轮询重试，连续多次失败才结束登录会话
+          st.networkErrors += 1;
+          if (st.networkErrors >= 5) {
+            this.stopLoginPolling();
+            this.clearWxLoginState();
+            this.loginAuthUrl = "";
+            this.setLoginMsg(data.error || "查询登录状态失败，请检查网络后重试。", "error");
+          } else if (this.loginVisible) {
+            this.setLoginMsg("网络波动，正在重试查询登录结果…", "warning");
+          }
+          return;
+        }
         st.networkErrors = 0;
         if (data.ok && data.status === "pending") {
           if (st.pollCount % 5 === 0 && this.loginVisible) {

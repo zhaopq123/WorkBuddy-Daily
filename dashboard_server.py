@@ -384,7 +384,8 @@ def wechat_login_poll(state):
             headers=_auth_headers(), timeout=15, verify=False)
         payload = resp.json()
     except Exception as exc:
-        return 502, {"ok": False, "error": "查询登录状态失败：" + str(exc)[:100]}
+        # 上游网络抖动/超时属于可重试错误，前端会继续轮询而不是直接结束登录会话
+        return 502, {"ok": False, "retryable": True, "error": "查询登录状态失败：" + str(exc)[:100]}
     code = payload.get("code")
     if code == AUTH_PENDING_CODE:
         return 200, {"ok": True, "status": "pending"}

@@ -230,6 +230,20 @@ class WechatLoginTests(StateDirMixin, unittest.TestCase):
         self.assertIn("缺少 Token", result["error"])
         self.assertFalse(os.path.exists(ds.STORE_FILE))
 
+    def test_poll_upstream_failure_is_retryable(self):
+        self._session("st-1")
+
+        class BoomRequests:
+            def get(self, *args, **kwargs):
+                raise RuntimeError("network down")
+
+        ds._wb_requests = lambda: BoomRequests()
+        code, result = ds.wechat_login_poll("st-1")
+        self.assertEqual(code, 502)
+        self.assertTrue(result.get("retryable"))
+        # 会话保留，前端可以继续轮询重试
+        self.assertIn("st-1", ds._LOGIN_SESSIONS)
+
 
 class HistoryEnrichTests(StateDirMixin, unittest.TestCase):
     def test_masked_history_names_are_restored_from_store(self):
