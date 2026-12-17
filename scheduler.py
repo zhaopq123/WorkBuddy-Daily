@@ -35,10 +35,13 @@ RETRY_STEP_MINUTES = 10
 POLL_SECONDS = 10
 LOG_ROTATE_BYTES = 5 * 1024 * 1024
 LOG_KEEP_LINES = 3000
-# 单轮任务硬性上限（秒）：正常全流程 1-3 分钟，补签几十秒。
-# 2026-12-16 实测 12:00 全流程卡死在网络读（线程阻塞 unix_stream_read_generic），
-# 而 launch() 会因「全流程仍在运行」永久跳过后续补签，故这里必须有兜底。
-MAX_RUNTIME = {"full": 20 * 60, "retry": 5 * 60}
+# 单轮任务硬性上限（秒）。补签几十秒；全流程实测约 8-10 分钟/账号，
+# 3 个账号约 25-30 分钟（活动任务有判据延迟，每个等约 2 分钟），
+# 上限必须明显大于正常耗时，否则会把正常全流程误杀（2026-12-17 实测 20 分钟上限
+# 连续在 23:30 / 07:00 杀掉跑到账号3的全流程）。
+# 2026-12-16 曾出现全流程卡死在网络读（线程阻塞 unix_stream_read_generic），
+# 而 launch() 会因「全流程仍在运行」永久跳过后续补签，故这里仍需兜底上限。
+MAX_RUNTIME = {"full": 45 * 60, "retry": 5 * 60}
 STARTED = {}
 
 
@@ -218,7 +221,7 @@ def main():
                     running.pop(kind, None)
                     STARTED.pop(kind, None)
                     continue
-                limit = MAX_RUNTIME.get(kind, 20 * 60)
+                limit = MAX_RUNTIME.get(kind, 45 * 60)
                 spent = time.time() - STARTED.get(kind, time.time())
                 if spent > limit:
                     _log("TIMEOUT %s pid=%s 已运行 %d 秒（上限 %d 秒），强制结束"

@@ -43,6 +43,8 @@ class SchedulerTests(unittest.TestCase):
         self.assertIn("full", scheduler.MAX_RUNTIME)
         self.assertIn("retry", scheduler.MAX_RUNTIME)
         self.assertGreater(scheduler.MAX_RUNTIME["full"], scheduler.MAX_RUNTIME["retry"])
+        # 3 账号全流程实测约 25-30 分钟，上限不能低于 30 分钟，否则会把正常全流程误杀
+        self.assertGreaterEqual(scheduler.MAX_RUNTIME["full"], 30 * 60)
 
     def test_launch_skips_when_external_task_running(self):
         with tempfile.TemporaryDirectory() as tmp:
