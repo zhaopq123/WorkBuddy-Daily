@@ -168,6 +168,11 @@
   .acct-phone.big { font-size: 19px; }
   .acct-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .acct-meta { margin-top: 5px; font-size: 12px; color: var(--app-muted); }
+  .acct-cell { display: flex; flex-direction: column; gap: 1px; line-height: 1.3; min-width: 0; }
+  .acct-nick { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .acct-sub { font-size: 11px; color: var(--app-muted); font-variant-numeric: tabular-nums; }
+  .acct-phone-sub { font-size: 12.5px; font-weight: 500; color: var(--app-muted); }
+  .busy-tag { flex: 0 0 auto; margin-left: 2px; }
 
   /* ── 账号详情 ─────────────────────────────── */
   .account-head { margin-bottom: 12px; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
@@ -321,9 +326,10 @@
         <div class="nav-group-title"><span>账号</span><span>{{ accounts.length }}</span></div>
         <button v-for="a in accounts" :key="a.idx" class="nav-item"
                 :class="{ active: route.name === 'account' && route.accountIdx === a.idx }"
+                :title="a.nickname && a.nickname !== a.name ? dispName(a) + '（' + a.name + '）' : a.name"
                 @click="go('account', a.idx)">
           <el-icon><user></user></el-icon>
-          <span class="nav-ellipsis mono">{{ a.name }}</span>
+          <span class="nav-ellipsis">{{ dispName(a) }}</span>
           <span class="nav-extra">Lv.{{ a.level === null || a.level === undefined ? '—' : a.level }}</span>
         </button>
         <div class="nav-group-title"><span>数据与运维</span></div>
@@ -347,7 +353,7 @@
           <span v-if="schedulerPid" class="mono">PID {{ schedulerPid }}</span>
         </div>
         <div class="foot-line">
-          <span>v{{ meta.version || '1.2.1' }}</span>
+          <span>v{{ meta.version || '1.3.0' }}</span>
           <span>·</span>
           <span>已运行 {{ fmtDuration(overview && overview.server_uptime_sec) }}</span>
         </div>
@@ -364,6 +370,7 @@
             <h1 class="page-title">{{ pageTitle }}</h1>
             <div class="page-sub">{{ pageSub }}</div>
           </div>
+          <el-tag v-if="overview && overview.busy" size="small" type="warning" effect="light" class="busy-tag">任务运行中</el-tag>
         </div>
         <div class="top-actions">
           <span class="interval-text">自动刷新</span>
@@ -421,8 +428,13 @@
               <span class="panel-hint">点击任意行查看该账号详情</span>
             </div>
             <el-table :data="accounts" size="small" class="clickable-table" @row-click="onAccountRowClick" empty-text="暂无账号数据">
-              <el-table-column label="账号" min-width="140">
-                <template v-slot:default="scope"><span class="acct-phone mono">{{ scope.row.name }}</span></template>
+              <el-table-column label="账号" min-width="176">
+                <template v-slot:default="scope">
+                  <div class="acct-cell">
+                    <span class="acct-nick">{{ dispName(scope.row) }}</span>
+                    <span v-if="scope.row.nickname && scope.row.nickname !== scope.row.name" class="acct-sub">{{ scope.row.name }}</span>
+                  </div>
+                </template>
               </el-table-column>
               <el-table-column label="等级" width="76">
                 <template v-slot:default="scope"><el-tag size="small" effect="plain">Lv.{{ scope.row.level === null || scope.row.level === undefined ? '—' : scope.row.level }}</el-tag></template>
@@ -497,7 +509,7 @@
                 <template v-slot:default="scope">
                   <div style="display:flex;flex-wrap:wrap;gap:6px">
                     <el-tag v-for="a in scope.row.accounts" :key="a.idx" size="small" :type="statusInfo(scope.row, a).type" effect="plain">
-                      <span class="mono">{{ a.name || ('账号' + a.idx) }}</span> · {{ statusInfo(scope.row, a).label }}
+                      <span>{{ dispName(a) || ('账号' + a.idx) }}</span> · {{ statusInfo(scope.row, a).label }}
                     </el-tag>
                     <span v-if="!scope.row.accounts || !scope.row.accounts.length" style="color:var(--app-muted)">—</span>
                   </div>
@@ -516,7 +528,8 @@
             <div class="account-head">
               <div class="account-head-main">
                 <div class="acct-head">
-                  <span class="acct-phone big mono">{{ selectedAccount.name }}</span>
+                  <span class="acct-phone big">{{ dispName(selectedAccount) }}</span>
+                  <span v-if="selectedAccount.nickname && selectedAccount.nickname !== selectedAccount.name" class="acct-phone-sub mono">{{ selectedAccount.name }}</span>
                   <el-tag effect="plain">Lv.{{ selectedAccount.acct.level === null || selectedAccount.acct.level === undefined ? '—' : selectedAccount.acct.level }}</el-tag>
                   <el-tag :type="statusInfo(selectedAccount.rec, selectedAccount.acct).type">{{ statusInfo(selectedAccount.rec, selectedAccount.acct).label }}</el-tag>
                   <el-tag v-if="selectedTokenHealth" :type="tokenHealthInfo(selectedTokenHealth.state).type" effect="light">{{ tokenHealthInfo(selectedTokenHealth.state).label }}</el-tag>
@@ -686,7 +699,7 @@
           <div class="filters">
             <el-select v-model="histFilter.account" size="small" style="width: 160px">
               <el-option label="全部账号" value="all"></el-option>
-              <el-option v-for="a in accounts" :key="a.idx" :label="a.name" :value="String(a.idx)"></el-option>
+              <el-option v-for="a in accounts" :key="a.idx" :label="dispName(a)" :value="String(a.idx)"></el-option>
             </el-select>
             <el-select v-model="histFilter.mode" size="small" style="width: 130px">
               <el-option label="全部模式" value="all"></el-option>
@@ -702,6 +715,7 @@
               <el-option label="待补签" value="待补签"></el-option>
               <el-option label="异常" value="异常"></el-option>
             </el-select>
+            <el-button size="small" @click="exportHistoryCsv"><el-icon><download></download></el-icon>导出 CSV</el-button>
             <span class="filter-count">共 {{ filteredHistoryRows.length }} 条记录</span>
           </div>
           <div class="panel" style="margin-bottom:0">
@@ -712,8 +726,13 @@
               <el-table-column label="模式" width="96">
                 <template v-slot:default="scope"><el-tag size="small" :type="scope.row.modeInfo.type" effect="light">{{ scope.row.modeInfo.label }}</el-tag></template>
               </el-table-column>
-              <el-table-column label="账号" min-width="140">
-                <template v-slot:default="scope"><span class="acct-phone mono">{{ scope.row.name }}</span></template>
+              <el-table-column label="账号" min-width="176">
+                <template v-slot:default="scope">
+                  <div class="acct-cell">
+                    <span class="acct-nick">{{ scope.row.nickname || scope.row.name }}</span>
+                    <span v-if="scope.row.nickname && scope.row.nickname !== scope.row.name" class="acct-sub">{{ scope.row.name }}</span>
+                  </div>
+                </template>
               </el-table-column>
               <el-table-column label="状态" width="100">
                 <template v-slot:default="scope"><el-tag size="small" :type="scope.row.statusInfo.type">{{ scope.row.statusInfo.label }}</el-tag></template>
@@ -749,8 +768,9 @@
               </span>
             </div>
             <div class="sched-intro">
-              全流程签到：<b>07:00 / 12:00 / 23:30</b> &nbsp;·&nbsp; 补签检查：<b>07:10–12:50 每 10 分钟</b> &nbsp;·&nbsp; 看门狗：全流程 20 分钟、补签 5 分钟超时强制结束
+              全流程签到：<b>07:00 / 12:00 / 23:30</b> &nbsp;·&nbsp; 补签检查：<b>07:10–12:50 每 10 分钟</b> &nbsp;·&nbsp; 看门狗：全流程 {{ schedulerLimits.full }} 分钟、补签 {{ schedulerLimits.retry }} 分钟超时强制结束
             </div>
+            <div class="sched-intro" v-if="latestRunText">最近一次运行：{{ latestRunText }}</div>
             <div v-if="scheduleRows.length">
               <div v-for="row in scheduleRows" :key="row.time + row.kind" class="sched-row" :class="{ next: row.current }">
                 <span class="sched-time mono">{{ row.time }}</span>
@@ -775,12 +795,17 @@
                   <el-option label="1000 行" :value="1000"></el-option>
                   <el-option label="2000 行" :value="2000"></el-option>
                 </el-select>
+                <el-input v-model="logSearch" size="small" clearable placeholder="搜索日志关键字" style="width: 168px">
+                  <template v-slot:prefix><el-icon><search></search></el-icon></template>
+                </el-input>
+                <el-checkbox v-model="logErrorsOnly" size="small">只看异常</el-checkbox>
                 <el-switch v-model="logWrap" size="small" active-text="自动换行"></el-switch>
                 <el-button size="small" @click="loadLog()"><el-icon><refresh></refresh></el-icon>刷新</el-button>
+                <el-button size="small" @click="copyLog()"><el-icon><copy-document></copy-document></el-icon>复制</el-button>
               </div>
             </div>
             <div class="log-meta">{{ logMetaText }}</div>
-            <pre class="log-view" :class="{ wrap: logWrap }">{{ logText }}</pre>
+            <pre class="log-view" ref="logView" :class="{ wrap: logWrap }">{{ logText }}</pre>
           </div>
         </div>
 
@@ -793,7 +818,7 @@
             </div>
             <el-radio-group v-model="actionAccount" size="default" :disabled="actionRunning">
               <el-radio-button value="all">全部账号</el-radio-button>
-              <el-radio-button v-for="a in accounts" :key="a.idx" :value="String(a.idx)">{{ a.name }}</el-radio-button>
+              <el-radio-button v-for="a in accounts" :key="a.idx" :value="String(a.idx)">{{ dispName(a) }}</el-radio-button>
             </el-radio-group>
           </div>
 
@@ -863,7 +888,7 @@
           <div class="panel" style="margin-bottom:0">
             <div class="panel-head"><h3>关于</h3></div>
             <el-descriptions :column="2" border size="small">
-              <el-descriptions-item label="版本">{{ meta.version || '1.2.1' }}</el-descriptions-item>
+              <el-descriptions-item label="版本">{{ meta.version || '1.3.0' }}</el-descriptions-item>
               <el-descriptions-item label="服务地址">{{ meta.host }}:{{ meta.port }}</el-descriptions-item>
               <el-descriptions-item label="已运行">{{ fmtDuration(overview && overview.server_uptime_sec) }}</el-descriptions-item>
               <el-descriptions-item label="数据源">state/dashboard_history.jsonl</el-descriptions-item>
@@ -1102,6 +1127,8 @@
         logFile: "",
         logLines: 200,
         logWrap: false,
+        logSearch: "",
+        logErrorsOnly: false,
         logData: null,
         logError: "",
         logLoading: false,
@@ -1132,16 +1159,21 @@
       accounts() {
         const history = this.history;
         const nowIso = (this.overview && this.overview.now) || "";
+        const thMap = {};
+        ((this.overview && this.overview.token_health) || []).forEach((t) => { thMap[t.idx] = t; });
+        const metaMap = {};
+        ((this.overview && this.overview.accounts) || []).forEach((m) => { metaMap[m.idx] = m; });
         const map = new Map();
         history.forEach((rec) => {
           (rec.accounts || []).forEach((acct) => {
             const idx = acct.idx === null || acct.idx === undefined ? 99 : acct.idx;
             let snap = map.get(idx);
             if (!snap) {
-              snap = { idx, name: acct.name || ("账号" + idx), acct, rec, ts: rec.ts };
+              snap = { idx, name: acct.name || ("账号" + idx), nickname: acct.nickname || "", acct, rec, ts: rec.ts };
               map.set(idx, snap);
             }
             if (acct.name) snap.name = acct.name;
+            if (acct.nickname) snap.nickname = acct.nickname;
             if (creditsOf(acct) !== null || !snap.acct) { snap.acct = acct; snap.rec = rec; }
             snap.ts = rec.ts;
           });
@@ -1154,8 +1186,22 @@
           s.status = s.acct.status || "ok";
           s.expiryWarning = s.acct.expiry_warning || "";
           s.expiryLine = s.acct.expiry_line || "";
+          if (!s.nickname) {
+            s.nickname = (thMap[s.idx] && thMap[s.idx].nickname) || (metaMap[s.idx] && metaMap[s.idx].nickname) || "";
+          }
         });
         return list;
+      },
+      schedulerLimits() {
+        const l = (this.scheduler && this.scheduler.limits) || {};
+        return { full: l.full || 45, retry: l.retry || 5 };
+      },
+      latestRunText() {
+        const rec = this.history[this.history.length - 1];
+        if (!rec) return "";
+        const n = (rec.accounts || []).length;
+        return fmtTs(rec.ts) + " · " + modeInfo(rec.mode).label + (n ? " · " + n + " 个账号" : "")
+          + (rec.duration_sec ? " · " + fmtDuration(rec.duration_sec) : "");
       },
       selectedAccount() {
         if (this.route.name !== "account") return null;
@@ -1171,6 +1217,11 @@
             { code: "checkin", title: "手动签到", desc: "立即为所选账号签到领积分；瞬时失败会自动进入补签队列，稍后由调度器重试。" },
             { code: "travel", title: "伙伴旅行领积分", desc: "派猫猫旅行并领取旅行奖励（脚本按官方状态判断是否可领，消耗/产出能量）。" },
             { code: "refresh", title: "刷新 Token 续期", desc: "强制为所有账号续期登录 Token（--refresh），适合访问令牌临近过期时使用。", tag: "全部账号" }
+          ]},
+          { name: "一键组合", items: [
+            { code: "daily", title: "一键日常", desc: "依次执行签到、旅行、抽奖、盲盒、连登兑换、补签卡、礼包补偿、徽章，适合不想逐项点的时候。", tag: "约 3 分钟" },
+            { code: "claims", title: "一键领奖", desc: "只执行领奖类操作：连登兑换、礼包补偿、徽章，快速把已达标奖励领完。", tag: "约 1 分钟" },
+            { code: "full", title: "全流程（立即执行）", desc: "与定时全流程一致：签到 + 成长任务 + 全部玩法与领奖；全部账号约需 25–30 分钟，期间其它操作会被拒绝。", tag: "耗时较长" }
           ]},
           { name: "互动玩法（其他可执行功能）", items: [
             { code: "lottery", title: "抽奖", desc: "用掉当前剩余的抽奖次数。" },
@@ -1197,7 +1248,7 @@
         if (!job) return "";
         if (!job.idx) return "全部账号";
         const a = this.accounts.find((x) => x.idx === job.idx);
-        return a ? a.name : ("账号" + job.idx);
+        return a ? this.dispName(a) : ("账号" + job.idx);
       },
       actionHint() {
         const job = this.actionJob;
@@ -1257,7 +1308,7 @@
           const v = numOrNull(a.acct.checkin_streak);
           if (v !== null && v > max) { max = v; best = a; }
         });
-        return best ? "账号 " + best.name : "—";
+        return best ? this.dispName(best) : "—";
       },
       globalAlerts() {
         const alerts = [];
@@ -1267,25 +1318,26 @@
         const thMap = {};
         ((this.overview && this.overview.token_health) || []).forEach((t) => { thMap[t.idx] = t; });
         this.accounts.forEach((a) => {
+          const label = this.dispNameFull(a);
           const th = thMap[a.idx];
           if (th && th.state === "expired") {
-            alerts.push({ type: "error", text: a.name + "：登录凭据已过期，请到账号详情页点击「重新扫码登录」。" });
+            alerts.push({ type: "error", text: label + "：登录凭据已过期，请到账号详情页点击「重新扫码登录」。" });
           } else if (th && th.state === "access_expired") {
-            alerts.push({ type: "warning", text: a.name + "：访问令牌已过期，下次运行会自动续期，也可在操作中心刷新 Token。" });
+            alerts.push({ type: "warning", text: label + "：访问令牌已过期，下次运行会自动续期，也可在操作中心刷新 Token。" });
           }
-          if (a.expiryWarning) alerts.push({ type: "warning", text: a.name + "：" + String(a.expiryWarning).replace(/^⚠️\s*/, "") });
+          if (a.expiryWarning) alerts.push({ type: "warning", text: label + "：" + String(a.expiryWarning).replace(/^⚠️\s*/, "") });
           const st = statusInfo(a.rec, a.acct);
-          if (st.type === "danger") alerts.push({ type: "error", text: a.name + "：最近状态 " + st.label + "，请查看运行日志排查。" });
+          if (st.type === "danger") alerts.push({ type: "error", text: label + "：最近状态 " + st.label + "，请查看运行日志排查。" });
           const ck = a.acct.checkin || {};
           if (ck.active === false) {
-            alerts.push({ type: "warning", text: a.name + "：" + (ck.activity_name || "签到活动") + " 已结束，连续签到将中断。" });
+            alerts.push({ type: "warning", text: label + "：" + (ck.activity_name || "签到活动") + " 已结束，连续签到将中断。" });
           } else if (ck.end_time) {
             const end = parseCst(ck.end_time);
             const now = parseCst(this.overview && this.overview.now);
             if (end && now) {
               const days = (end.getTime() - now.getTime()) / 86400000;
               if (days >= 0 && days <= 7) {
-                alerts.push({ type: "warning", text: a.name + "：" + (ck.activity_name || "签到活动") + " 将在 " + Math.ceil(days) + " 天内结束（" + String(ck.end_time).slice(0, 10) + "）。" });
+                alerts.push({ type: "warning", text: label + "：" + (ck.activity_name || "签到活动") + " 将在 " + Math.ceil(days) + " 天内结束（" + String(ck.end_time).slice(0, 10) + "）。" });
               }
             }
           }
@@ -1336,6 +1388,7 @@
               modeInfo: modeInfo(rec.mode),
               idx,
               name: a.name || (idx ? "账号" + idx : "—"),
+              nickname: a.nickname || "",
               statusInfo: statusInfo(rec, a),
               credits: creditsOf(a),
               delta: numOrNull(a.credits_delta),
@@ -1421,20 +1474,34 @@
       },
       // 日志
       logFiles() { return (this.overview && this.overview.logs && this.overview.logs.files) || []; },
+      logDisplayLines() {
+        if (!this.logData) return [];
+        const lines = this.logData.lines || [];
+        const kw = String(this.logSearch || "").trim().toLowerCase();
+        const errRe = /❌|Traceback|Error|Exception|失败|异常|TIMEOUT|KILL_FAIL|\bERR\b/i;
+        return lines.filter((line) => {
+          if (this.logErrorsOnly && !errRe.test(line)) return false;
+          if (kw && String(line).toLowerCase().indexOf(kw) === -1) return false;
+          return true;
+        });
+      },
       logText() {
         if (this.logError) return "读取日志失败：" + this.logError;
         if (!this.logData) return this.logLoading ? "加载中…" : "";
-        const lines = this.logData.lines || [];
-        return lines.length ? lines.join("\n") : "（日志为空）";
+        const lines = this.logDisplayLines;
+        if (lines.length) return lines.join("\n");
+        return (this.logSearch || this.logErrorsOnly) ? "没有匹配的日志行" : "（日志为空）";
       },
       logMetaText() {
         if (!this.logData) return "";
-        const lines = this.logData.lines || [];
-        return (this.logData.file || "") + " · " + fmtBytes(this.logData.size) + " · " + lines.length + " 行";
+        const total = (this.logData.lines || []).length;
+        const shown = this.logDisplayLines.length;
+        const base = (this.logData.file || "") + " · " + fmtBytes(this.logData.size) + " · ";
+        return shown === total ? base + total + " 行" : base + "显示 " + shown + " / 共 " + total + " 行";
       },
       // 页面标题
       pageTitle() {
-        if (this.route.name === "account") return this.selectedAccount ? this.selectedAccount.name : "账号详情";
+        if (this.route.name === "account") return this.selectedAccount ? this.dispName(this.selectedAccount) : "账号详情";
         if (this.route.name === "operations") return "操作中心";
         if (this.route.name === "history") return "运行记录";
         if (this.route.name === "ops") return "排程与日志";
@@ -1527,6 +1594,15 @@
     methods: {
       // ── 工具暴露给模板 ──
       fmtTs, fmtNum, fmtDateTime, fmtDate, fmtDuration, parseCst, statusInfo, modeInfo, numOrNull, progressColor, tokenHealthInfo,
+      dispName(a) {
+        if (!a) return "";
+        return a.nickname || a.name || "";
+      },
+      dispNameFull(a) {
+        if (!a) return "";
+        if (a.nickname && a.name && a.nickname !== a.name) return a.nickname + "（" + a.name + "）";
+        return a.nickname || a.name || "";
+      },
       // ── 路由 ──
       go(name, idx) {
         if (name === "account") location.hash = "#/account/" + idx;
@@ -1651,6 +1727,15 @@
       },
       async runAction(code) {
         if (this.startingAction) return;
+        if (code === "full") {
+          try {
+            await this.$confirm(
+              "全流程会依次执行签到、成长任务、全部玩法与领奖，全部账号约需 25–30 分钟，期间其它操作与定时补签会被跳过。确定立即执行？",
+              "立即执行全流程",
+              { confirmButtonText: "开始执行", cancelButtonText: "取消", type: "warning" }
+            );
+          } catch (e) { return; }
+        }
         this.startingAction = code;
         try {
           const resp = await fetch("/api/actions", {
@@ -1675,7 +1760,7 @@
         if (!a) return;
         try {
           await this.$confirm(
-            "将移除账号 " + a.name + " 保存在本地的登录凭据（令牌池与 .env 中的对应条目），历史运行记录会保留。删除后需重新扫码登录才能再次使用，此操作不可恢复。",
+            "将移除账号 " + this.dispNameFull(a) + " 保存在本地的登录凭据（令牌池与 .env 中的对应条目），历史运行记录会保留。删除后需重新扫码登录才能再次使用，此操作不可恢复。",
             "删除账号",
             { confirmButtonText: "确认删除", cancelButtonText: "取消", type: "warning" }
           );
@@ -1703,13 +1788,57 @@
           const resp = await fetch("/api/logs?lines=" + this.logLines + "&file=" + encodeURIComponent(name), { cache: "no-store" });
           const data = await resp.json();
           if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+          const view = this.$refs.logView;
+          const stick = !view || (view.scrollHeight - view.scrollTop - view.clientHeight < 48);
           this.logData = data;
           this.logError = "";
+          if (stick) this.$nextTick(() => { const el = this.$refs.logView; if (el) el.scrollTop = el.scrollHeight; });
         } catch (err) {
           this.logError = (err && err.message) ? err.message : String(err);
         } finally {
           this.logLoading = false;
         }
+      },
+      async copyLog() {
+        const text = this.logText || "";
+        if (!text) return;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+          } else {
+            const ta = document.createElement("textarea");
+            ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+            document.body.appendChild(ta); ta.select(); document.execCommand("copy"); document.body.removeChild(ta);
+          }
+          this.$message.success("已复制当前日志内容");
+        } catch (e) {
+          this.$message.warning("复制失败，请手动选择日志文本");
+        }
+      },
+      exportHistoryCsv() {
+        const rows = this.filteredHistoryRows;
+        if (!rows.length) { this.$message.warning("没有可导出的记录"); return; }
+        const esc = (v) => {
+          const s = String(v === null || v === undefined ? "" : v);
+          return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+        };
+        const lines = [["时间", "模式", "账号昵称", "账号", "状态", "积分", "变化", "耗时(秒)"].join(",")];
+        rows.forEach((r) => {
+          lines.push([
+            r.ts, r.modeInfo.label, r.nickname || "", r.name, r.statusInfo.label,
+            r.credits === null || r.credits === undefined ? "" : r.credits,
+            r.delta === null || r.delta === undefined ? "" : r.delta,
+            r.duration === null || r.duration === undefined ? "" : r.duration
+          ].map(esc).join(","));
+        });
+        const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "workbuddy-history-" + new Date().toISOString().slice(0, 10) + ".csv";
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        this.$message.success("已导出 " + rows.length + " 条记录");
       },
       // ── 图表（Chart.js）──
       chartPalette() {
@@ -1973,7 +2102,10 @@
     Medal: '<circle cx="12" cy="9" r="6"/><path d="m8.5 14-1.5 7 5-2.6 5 2.6-1.5-7"/>',
     Operation: '<path d="M13 2 4 14h6l-1 8 9-12h-6z"/>',
     Delete: '<path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M10 11v6M14 11v6"/>',
-    Loading: '<path d="M12 3a9 9 0 1 0 9 9"/>'
+    Loading: '<path d="M12 3a9 9 0 1 0 9 9"/>',
+    Search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/>',
+    CopyDocument: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
+    Download: '<path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/>'
   };
   for (const [name, inner] of Object.entries(ICON_PATHS)) {
     app.component(name, {

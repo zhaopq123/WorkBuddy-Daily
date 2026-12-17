@@ -6756,6 +6756,7 @@ def run_account(idx, acc, do_desktop):
                       "rest": ["凭据缺失"], "level": "?", "energy": "?"}
     uid = uid_of(tok)
     nick = nickname_of(tok)
+    summary["nickname"] = nick
     s = new_api(tok)
 
     log("")
@@ -6770,6 +6771,7 @@ def run_account(idx, acc, do_desktop):
                 tok = acc.get("access_token", "")
                 uid = uid_of(tok)
                 nick = nickname_of(tok)
+                summary["nickname"] = nick
                 s = new_api(tok)
                 continue
         break
@@ -7479,6 +7481,7 @@ def _dashboard_record(mode, summaries, started_at=None):
             item = {
                 "idx": sm.get("idx"),
                 "name": str(sm.get("note") or ""),
+                "nickname": str(sm.get("nickname") or ""),
                 "status": status,
                 "checked_in": sm.get("checked_in"),
                 "credits_before": _num(sm.get("credits_before")),
@@ -7562,12 +7565,12 @@ def run_sign_retry_only():
         except Exception as exc:
             log("❌补签异常: %s" % str(exc)[:100])
             retry_results.append({
-                "idx": idx, "note": acc.get("note", ""), "error": True,
+                "idx": idx, "note": acc.get("note", ""), "nickname": nickname_of(tok), "error": True,
                 "checked_in": False, "pending_retry": False,
             })
             continue
         retry_results.append({
-            "idx": idx, "note": acc.get("note", ""),
+            "idx": idx, "note": acc.get("note", ""), "nickname": nickname_of(tok),
             "checked_in": bool(state.get("checked_in")),
             "pending_retry": bool(state.get("pending_retry")),
             "retry_exhausted": bool(state.get("retry_exhausted")),

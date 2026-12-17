@@ -139,6 +139,14 @@ class SaveAccountTokensTests(StateDirMixin, unittest.TestCase):
         saved = ds.save_account_tokens("wechat-abcd", at, rt)
         self.assertEqual(saved, {"key": "13800000000", "is_new": False})
 
+    def test_saves_nickname_from_token(self):
+        at = jwt_with({"sub": "u-1", "preferred_username": "13800000000", "nickname": "赵"})
+        rt = jwt_with({"sub": "u-1", "typ": "Offline"})
+        ds.save_account_tokens("13800000000", at, rt)
+        with open(ds.STORE_FILE, encoding="utf-8") as handle:
+            store = json.load(handle)
+        self.assertEqual(store["13800000000"]["nickname"], "赵")
+
 
 class WechatLoginTests(StateDirMixin, unittest.TestCase):
     def setUp(self):
@@ -240,6 +248,17 @@ class HistoryEnrichTests(StateDirMixin, unittest.TestCase):
         out = ds._enrich_history(records)
         self.assertEqual(out[0]["accounts"][0]["name"], "13800138000")
 
+    def test_history_accounts_get_nickname_from_store(self):
+        at = jwt_with({"sub": "u-1", "nickname": "大帅哥"})
+        with open(ds.STORE_FILE, "w", encoding="utf-8") as handle:
+            json.dump({"13800000000": {"access_token": at}}, handle)
+        records = [{"accounts": [{"idx": 1, "name": "13800000000"}]}]
+        out = ds._enrich_history(records)
+        self.assertEqual(out[0]["accounts"][0]["nickname"], "大帅哥")
+        # 记录里已有昵称时不覆盖
+        keep = ds._enrich_history([{"accounts": [{"idx": 1, "name": "13800000000", "nickname": "旧昵称"}]}])
+        self.assertEqual(keep[0]["accounts"][0]["nickname"], "旧昵称")
+
 
 class FakeProc:
     pid = 4242
@@ -325,6 +344,26 @@ class ActionTests(StateDirMixin, unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(result["job"]["action"], "query")
 
+    def test_composite_action_args(self):
+        self._seed_keys(["13800000000"])
+        cases = {
+            "daily": ["--tasks", "checkin,travel,lottery,blindbox,redeem,makeup,gift,badges"],
+            "claims": ["--tasks", "redeem,gift,badges"],
+            "full": [],
+        }
+        for action, expected in cases.items():
+            ds._ACTION_JOB = None
+            with mock.patch.object(ds, "_workbuddy_busy", return_value=False), \
+                 mock.patch.object(ds, "_spawn_action_process", side_effect=lambda args: FakeProc()) as spawn:
+                code, result = ds.start_action(action)
+            self.assertEqual(code, 200, action)
+            self.assertTrue(result["ok"], action)
+            self.assertEqual(spawn.call_args[0][0], expected, action)
+            for _ in range(50):
+                if ds.action_status()["job"]["status"] != "running":
+                    break
+                time.sleep(0.01)
+
 
 class TokenHealthTests(StateDirMixin, unittest.TestCase):
     def test_reports_ok_access_expired_and_expired(self):
@@ -349,6 +388,17 @@ class TokenHealthTests(StateDirMixin, unittest.TestCase):
         self.assertEqual(out["13800000000"], "ok")
         self.assertEqual(out["13800138000"], "access_expired")
         self.assertEqual(out["wechat-dead"], "expired")
+
+    def test_includes_nickname(self):
+        now = int(time.time())
+        store = {"13800000000": {
+            "access_token": jwt_with({"exp": now + 3600, "nickname": "赵"}),
+            "refresh_token": jwt_with({"exp": now + 86400}),
+        }}
+        with open(ds.STORE_FILE, "w", encoding="utf-8") as handle:
+            json.dump(store, handle)
+        item = ds.token_health()[0]
+        self.assertEqual(item["nickname"], "赵")
 
 
 class DeleteAccountTests(StateDirMixin, unittest.TestCase):

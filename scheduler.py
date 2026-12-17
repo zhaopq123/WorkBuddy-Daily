@@ -42,6 +42,9 @@ LOG_KEEP_LINES = 3000
 # 2026-12-16 曾出现全流程卡死在网络读（线程阻塞 unix_stream_read_generic），
 # 而 launch() 会因「全流程仍在运行」永久跳过后续补签，故这里仍需兜底上限。
 MAX_RUNTIME = {"full": 45 * 60, "retry": 5 * 60}
+# 到点任务若因并发保护（手动查询/操作刚好在跑）启动失败，在此宽限期内继续重试；
+# 超过宽限期仍无法启动才放弃，避免整点全流程被一次手动查询撞掉。
+LAUNCH_GRACE_SECONDS = 5 * 60
 STARTED = {}
 
 
@@ -159,19 +162,25 @@ def external_task_running():
     return False
 
 
-def launch(kind, label, args, running):
-    """起一个任务子进程（不等待结束）。同类型上一轮还在跑则跳过。"""
+def launch(kind, label, args, running, quiet=False):
+    """起一个任务子进程（不等待结束）。同类型上一轮还在跑则跳过。
+
+    quiet=True 时被并发保护跳过不再重复写日志（宽限期内的重试由调用方汇总）。
+    """
     proc = running.get(kind)
     if proc is not None and proc.poll() is None:
-        _log("SKIP %s: 上一轮仍在运行 pid=%s" % (label, proc.pid))
+        if not quiet:
+            _log("SKIP %s: 上一轮仍在运行 pid=%s" % (label, proc.pid))
         return False
     if kind == "retry":
         full = running.get("full")
         if full is not None and full.poll() is None:
-            _log("SKIP %s: 全流程正在运行 pid=%s" % (label, full.pid))
+            if not quiet:
+                _log("SKIP %s: 全流程正在运行 pid=%s" % (label, full.pid))
             return False
     if external_task_running():
-        _log("SKIP %s: 检测到其它 workbuddy_daily.py 正在运行" % label)
+        if not quiet:
+            _log("SKIP %s: 检测到其它 workbuddy_daily.py 正在运行" % label)
         return False
     try:
         os.makedirs(LOG_DIR, exist_ok=True)
@@ -203,6 +212,7 @@ def main():
         pass
     _log("scheduler started, pid=%s" % os.getpid())
     done = set()
+    pending = {}
     running = {}
     current_day = None
     while True:
@@ -213,6 +223,7 @@ def main():
                 current_day = day
                 rotate_logs()
                 done = set(key for key in done if day in key)
+                pending = {k: v for k, v in pending.items() if day in k}
             for kind in list(running):
                 proc = running[kind]
                 rc = proc.poll()
@@ -231,11 +242,23 @@ def main():
                     STARTED.pop(kind, None)
             for kind, label, args in jobs_at(now):
                 key = "%s %02d:%02d %s" % (day, now.hour, now.minute, kind)
-                if key in done:
+                if key in done or key in pending:
                     continue
-                launch(kind, label, args, running)
-                # 无论成功还是被并发保护跳过，本分钟都不再重复尝试
-                done.add(key)
+                pending[key] = {"kind": kind, "label": label, "args": args,
+                                "first": time.time(), "attempts": 0}
+            for key in list(pending):
+                item = pending[key]
+                quiet = item["attempts"] > 0
+                item["attempts"] += 1
+                if launch(item["kind"], item["label"], item["args"], running, quiet=quiet):
+                    done.add(key)
+                    pending.pop(key, None)
+                    continue
+                if time.time() - item["first"] > LAUNCH_GRACE_SECONDS:
+                    _log("GIVEUP %s: %d 秒内仍无法启动（并发占用），放弃本轮"
+                         % (item["label"], int(time.time() - item["first"])))
+                    done.add(key)
+                    pending.pop(key, None)
             if len(done) > 300:
                 done = set(key for key in done if day in key)
             time.sleep(POLL_SECONDS)

@@ -119,36 +119,80 @@ def _jwt_claims(tok):
         return {}
 
 
-def _account_keys():
-    """令牌池中的账号标识（顺序对应主脚本 ACCOUNTS 的 idx），用于还原历史里的完整账号。"""
+def _store_entries():
+    """读取令牌池：[（账号, 条目）]；读不到或格式异常时返回空列表。"""
     try:
         with open(STORE_FILE, encoding="utf-8") as fh:
             store = json.load(fh)
         if isinstance(store, dict):
-            return [str(key) for key in store.keys()]
+            return [(str(key), value if isinstance(value, dict) else {})
+                    for key, value in store.items()]
     except (OSError, ValueError):
         pass
     return []
 
 
+def _account_keys():
+    """令牌池中的账号标识（顺序对应主脚本 ACCOUNTS 的 idx），用于还原历史里的完整账号。"""
+    return [key for key, _ in _store_entries()]
+
+
+def _nickname_from_entry(entry):
+    """从令牌池条目的 nickname 字段或 JWT 的 nickname 声明里取昵称。"""
+    nick = str((entry or {}).get("nickname") or "").strip()
+    if nick:
+        return nick
+    claims = _jwt_claims((entry or {}).get("access_token") or (entry or {}).get("refresh_token") or "")
+    return str(claims.get("nickname") or "").strip()
+
+
+def _account_nicknames():
+    """账号 → 昵称；没有昵称的账号不出现在结果里。"""
+    result = {}
+    for key, entry in _store_entries():
+        nick = _nickname_from_entry(entry)
+        if nick:
+            result[key] = nick
+    return result
+
+
+def _account_list():
+    """令牌池账号清单（含昵称），给看板做展示与昵称映射。"""
+    rows = []
+    for idx, (key, entry) in enumerate(_store_entries(), 1):
+        rows.append({
+            "idx": idx,
+            "name": key,
+            "nickname": _nickname_from_entry(entry),
+            "updated": str(entry.get("updated") or ""),
+        })
+    return rows
+
+
 def _enrich_history(records):
-    """旧历史记录只存了脱敏手机号（含 *）或空名时，按 idx 回填令牌池中的完整账号名。
+    """旧历史记录只存了脱敏手机号（含 *）或空名时，按 idx 回填令牌池中的完整账号名；
+    同时按账号补上昵称（来自令牌 JWT 的 nickname 声明），供看板优先展示昵称。
 
     已经写明完整账号的记录不再按 idx 覆盖，避免删除账号后序号变化导致串号。
     """
     keys = _account_keys()
-    if not keys:
+    nicks = _account_nicknames()
+    if not keys and not nicks:
         return records
     for rec in records:
         for acct in (rec.get("accounts") or []):
             if not isinstance(acct, dict):
                 continue
             name = str(acct.get("name") or "")
-            if name and "*" not in name:
-                continue
-            idx = acct.get("idx")
-            if isinstance(idx, int) and 1 <= idx <= len(keys):
-                acct["name"] = keys[idx - 1]
+            if keys and (not name or "*" in name):
+                idx = acct.get("idx")
+                if isinstance(idx, int) and 1 <= idx <= len(keys):
+                    acct["name"] = keys[idx - 1]
+                    name = acct["name"]
+            if not acct.get("nickname"):
+                nick = nicks.get(name)
+                if nick:
+                    acct["nickname"] = nick
     return records
 
 
@@ -246,6 +290,9 @@ def save_account_tokens(phone, at, rt):
             "access_token": at,
             "updated": time.strftime("%Y-%m-%d %H:%M"),
         })
+        nick = str(_jwt_claims(at).get("nickname") or "").strip()
+        if nick:
+            entry["nickname"] = nick
         store[key] = entry
         _atomic_write(STORE_FILE, json.dumps(store, ensure_ascii=False, indent=1), 0o600)
         tokens = []
@@ -429,6 +476,10 @@ ACTION_DEFS = {
     "makeup": {"label": "补签卡", "args": ["--tasks", "makeup"]},
     "gift": {"label": "礼包补偿", "args": ["--tasks", "gift"]},
     "badges": {"label": "徽章", "args": ["--tasks", "badges"]},
+    "daily": {"label": "一键日常", "args": ["--tasks",
+                                            "checkin,travel,lottery,blindbox,redeem,makeup,gift,badges"]},
+    "claims": {"label": "一键领奖", "args": ["--tasks", "redeem,gift,badges"]},
+    "full": {"label": "全流程", "args": []},
     "refresh": {"label": "刷新 Token 续期", "args": ["--refresh"]},
 }
 _ACTION_LOCK = threading.Lock()
@@ -543,6 +594,7 @@ def token_health():
         return []
     now = int(time.time())
     result = []
+    nicks = _account_nicknames()
     for idx, (key, entry) in enumerate(store.items(), 1):
         entry = entry if isinstance(entry, dict) else {}
         at = str(entry.get("access_token") or "")
@@ -557,7 +609,9 @@ def token_health():
             state = "access_expired"
         else:
             state = "ok"
-        result.append({"idx": idx, "name": str(key), "access_exp": at_exp,
+        result.append({"idx": idx, "name": str(key),
+                       "nickname": nicks.get(str(key), ""),
+                       "access_exp": at_exp,
                        "refresh_exp": rt_exp, "state": state})
     return result
 
@@ -728,12 +782,16 @@ def scheduler_status():
         except OSError:
             running = False
     schedule = []
+    limits = {}
     try:
         import scheduler as wb_scheduler
         schedule = wb_scheduler.upcoming_runs(datetime.now(TZ).replace(tzinfo=None), limit=6)
+        limits = {kind: int(seconds // 60) for kind, seconds in
+                  (getattr(wb_scheduler, "MAX_RUNTIME", {}) or {}).items()}
     except Exception:
         schedule = []
-    return {"running": running, "pid": pid if running else None, "schedule": schedule}
+    return {"running": running, "pid": pid if running else None,
+            "schedule": schedule, "limits": limits}
 
 
 def build_overview():
@@ -746,6 +804,7 @@ def build_overview():
         "server_uptime_sec": int(time.time() - STARTED_AT),
         "latest": history[-1] if history else None,
         "history": history,
+        "accounts": _account_list(),
         "logs": {
             "files": files,
             "default": default_log,
@@ -755,7 +814,7 @@ def build_overview():
         "scheduler": scheduler_status(),
         "busy": _workbuddy_busy(),
         "token_health": token_health(),
-        "meta": {"host": HOST, "port": PORT, "version": "1.2.1"},
+        "meta": {"host": HOST, "port": PORT, "version": "1.3.0"},
     }
 
 
@@ -773,7 +832,7 @@ def _gzip_cached(path, body):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "WBDash/1.2"
+    server_version = "WBDash/1.3"
     disable_nagle_algorithm = True
 
     def log_message(self, fmt, *args):
@@ -881,7 +940,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
-        if path in ("/", "/index.html"):
+        if path in ("/", "/index.html", "/dashboard.html"):
             try:
                 with open(HTML_FILE, "rb") as fh:
                     html = fh.read()
@@ -889,6 +948,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "dashboard.html not found"}, 500)
                 return
             self._send(200, html, "text/html; charset=utf-8")
+            return
+        if path == "/favicon.ico":
+            self._send(204, b"", "image/x-icon")
             return
         if path.startswith("/assets/"):
             self._serve_asset(path[len("/assets/"):])
