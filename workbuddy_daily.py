@@ -1211,6 +1211,7 @@ MP_TARGET_WAIT_SECONDS = 2.5
 QUERY_ONLY = "--query" in sys.argv
 NO_DESKTOP = "--no-desktop" in sys.argv
 SIGN_RETRY_ONLY = "--sign-retry-only" in sys.argv
+BUDDY_TICK_ONLY = "--buddy-tick" in sys.argv
 ACTIVITY_FORCE_CHAT = "--activity-force-chat" in sys.argv
 if "--gap" in sys.argv:
     try:
@@ -7591,6 +7592,84 @@ def run_sign_retry_only():
                 pass
 
 
+def run_buddy_tick():
+    """外部调度专用：Buddy 轻量巡检（领取已到达的旅行礼物 → 空闲开盲盒 → 空闲重新派出）。
+
+    旅行到达、能量变化并不固定发生在全流程时刻，靠每 20 分钟的巡检及时领取/开盒，
+    避免「积分已到却没领、能量够了却没开盲盒」。只做 Buddy 玩法，不碰签到与云端任务；
+    只有发生实际动作（领到积分/开了盲盒/重新出发）才写看板运行记录并打印明细，
+    无变化时只输出一行汇总，避免刷屏。
+    """
+    started_at = time.time()
+    print("╔════════════════════════════════════════╗")
+    print("║ 🐾 WorkBuddy Buddy 巡检（旅行/盲盒）   ║")
+    print("╚════════════════════════════════════════╝")
+    notes = []
+    summaries = []
+    for idx, acc in enumerate(ACCOUNTS, 1):
+        tag = "账号%d" % idx
+        tok = acc.get("access_token", "")
+        if not tok:
+            notes.append("%s AT为空" % tag)
+            continue
+        uid = uid_of(tok)
+        nick = nickname_of(tok)
+        s = new_api(tok)
+        captured = []
+
+        def log(message, _tag=tag, _captured=captured):
+            _captured.append(str(message))
+
+        try:
+            travel_state = t_travel_prepare(s, uid, nick, log)
+            opened = t_blindbox(s, uid, nick, log, travel_state=travel_state)
+            departed = t_travel_depart(s, uid, nick, log, travel_state=travel_state)
+        except Exception as exc:
+            print("[%s][%s] ⚠️ Buddy 巡检异常: %s" % (
+                time.strftime("%H:%M:%S"), tag, str(exc)[:100]))
+            notes.append("%s 异常" % tag)
+            continue
+        text = " ".join(captured)
+        claimed = "🎉领取礼物" in text
+        state = travel_state.get("state") if isinstance(travel_state, dict) else ""
+        if claimed or opened or departed:
+            for line in captured:
+                print("[%s][%s] %s" % (time.strftime("%H:%M:%S"), tag, line))
+            brief = []
+            if claimed:
+                for line in captured:
+                    if "🎉领取礼物" in line:
+                        brief.append("旅行礼物" + line.split("🎉领取礼物")[-1].strip())
+            if opened:
+                brief.append("盲盒开了%d个" % opened)
+            if departed:
+                brief.append("旅行已重新出发")
+            notes.append("%s %s" % (tag, "、".join(brief)))
+            summaries.append({
+                "idx": idx,
+                "note": str(acc.get("note") or ""),
+                "nickname": nick,
+                "status": "ok",
+                "checked_in": None,
+                "energy": None,
+            })
+        else:
+            label = {"traveling": "旅行中", "idle": "空闲", "arrived": "待领取",
+                     "no_buddy": "无Buddy"}.get(state or "", "无变化")
+            if "能量不足" in text:
+                label += "·能量不足"
+            notes.append("%s %s" % (tag, label))
+    print("[%s] 🐾 Buddy 巡检：%s" % (
+        time.strftime("%H:%M:%S"), "；".join(notes) or "无账号"))
+    if summaries:
+        recorder = globals().get("_dashboard_record")
+        if recorder is not None:
+            try:
+                recorder("buddy", summaries, started_at)
+            except Exception:
+                pass
+
+
 def main():
     started_at = time.time()
     if "--refresh" in sys.argv:
@@ -7606,6 +7685,9 @@ def main():
         return
     if SIGN_RETRY_ONLY:
         run_sign_retry_only()
+        return
+    if BUDDY_TICK_ONLY:
+        run_buddy_tick()
         return
     print("╔════════════════════════════════════════╗")
     print("║ 🌱 WorkBuddy 全能脚本                  ║")
