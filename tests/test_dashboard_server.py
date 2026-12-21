@@ -414,6 +414,43 @@ class TokenHealthTests(StateDirMixin, unittest.TestCase):
         item = ds.token_health()[0]
         self.assertEqual(item["nickname"], "赵")
 
+    def test_reports_revoked_when_live_probe_gets_401(self):
+        """JWT exp 未到但服务端已吊销（实测 2026-12-20/21）：探活 401 要显示 revoked。"""
+        import hashlib
+        now = int(time.time())
+        at = jwt_with({"iss": "https://www.workbuddy.cn/auth/realms/copilot", "exp": now + 3600})
+        store = {"13800000000": {
+            "access_token": at,
+            "refresh_token": jwt_with({"exp": now + 86400}),
+            "updated": "2026-12-21 09:23",
+        }}
+        with open(ds.STORE_FILE, "w", encoding="utf-8") as handle:
+            json.dump(store, handle)
+        fp = hashlib.sha1(at.encode("utf-8")).hexdigest()
+        ds._TOKEN_PROBE_CACHE[fp] = {"alive": False, "checked": now}
+        try:
+            item = ds.token_health()[0]
+        finally:
+            ds._TOKEN_PROBE_CACHE.pop(fp, None)
+        self.assertEqual(item["state"], "revoked")
+        self.assertIs(item["alive"], False)
+
+    def test_schedules_live_probe_for_real_token_without_cache(self):
+        now = int(time.time())
+        at = jwt_with({"iss": "https://www.workbuddy.cn/auth/realms/copilot", "exp": now + 3600})
+        store = {"13800000000": {
+            "access_token": at,
+            "refresh_token": jwt_with({"exp": now + 86400}),
+            "updated": "2026-12-21 09:23",
+        }}
+        with open(ds.STORE_FILE, "w", encoding="utf-8") as handle:
+            json.dump(store, handle)
+        with mock.patch.object(ds, "_schedule_token_probe") as sched:
+            item = ds.token_health()[0]
+        self.assertEqual(item["state"], "ok")
+        self.assertIsNone(item["alive"])
+        self.assertEqual(sched.call_count, 1)
+
 
 class DeleteAccountTests(StateDirMixin, unittest.TestCase):
     def _seed(self):
