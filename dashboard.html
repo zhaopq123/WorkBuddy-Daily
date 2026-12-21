@@ -353,7 +353,7 @@
           <span v-if="schedulerPid" class="mono">PID {{ schedulerPid }}</span>
         </div>
         <div class="foot-line">
-          <span>v{{ meta.version || '1.3.0' }}</span>
+          <span>v{{ meta.version || '1.3.1' }}</span>
           <span>·</span>
           <span>已运行 {{ fmtDuration(overview && overview.server_uptime_sec) }}</span>
         </div>
@@ -535,7 +535,7 @@
                   <el-tag v-if="selectedTokenHealth" :type="tokenHealthInfo(selectedTokenHealth.state).type" effect="light">{{ tokenHealthInfo(selectedTokenHealth.state).label }}</el-tag>
                 </div>
                 <div class="acct-meta">最近更新 {{ fmtDateTime(parseCst(selectedAccount.rec.ts)) }} · 共 {{ accountHistoryRows.length }} 条运行记录 · 本月用量：{{ selectedAccount.acct.usage || '—' }}</div>
-                <div class="acct-meta" v-if="selectedTokenHealth">访问令牌到期 {{ fmtDate(selectedTokenHealth.access_exp) }} · 刷新令牌到期 {{ fmtDate(selectedTokenHealth.refresh_exp) }}</div>
+                <div class="acct-meta" v-if="selectedTokenHealth">访问令牌到期 {{ fmtDate(selectedTokenHealth.access_exp) }} · 刷新令牌到期 {{ fmtDate(selectedTokenHealth.refresh_exp) }}（令牌声明值，服务端可提前吊销）</div>
               </div>
               <div class="acct-actions">
                 <el-button size="small" @click="openLoginDialog"><el-icon><refresh></refresh></el-icon>重新扫码登录</el-button>
@@ -888,7 +888,7 @@
           <div class="panel" style="margin-bottom:0">
             <div class="panel-head"><h3>关于</h3></div>
             <el-descriptions :column="2" border size="small">
-              <el-descriptions-item label="版本">{{ meta.version || '1.3.0' }}</el-descriptions-item>
+              <el-descriptions-item label="版本">{{ meta.version || '1.3.1' }}</el-descriptions-item>
               <el-descriptions-item label="服务地址">{{ meta.host }}:{{ meta.port }}</el-descriptions-item>
               <el-descriptions-item label="已运行">{{ fmtDuration(overview && overview.server_uptime_sec) }}</el-descriptions-item>
               <el-descriptions-item label="数据源">state/dashboard_history.jsonl</el-descriptions-item>
@@ -1035,6 +1035,7 @@
   }
   function tokenHealthInfo(state) {
     if (state === "expired") return { label: "登录已过期", type: "danger" };
+    if (state === "revoked") return { label: "凭据已被吊销", type: "danger" };
     if (state === "access_expired") return { label: "AT 过期·可续期", type: "warning" };
     return { label: "凭据有效", type: "success" };
   }
@@ -1162,8 +1163,11 @@
         const nowIso = (this.overview && this.overview.now) || "";
         const thMap = {};
         ((this.overview && this.overview.token_health) || []).forEach((t) => { thMap[t.idx] = t; });
+        const metaList = (this.overview && this.overview.accounts) || [];
         const metaMap = {};
-        ((this.overview && this.overview.accounts) || []).forEach((m) => { metaMap[m.idx] = m; });
+        metaList.forEach((m) => { metaMap[m.idx] = m; });
+        // 历史快照只用来回填数据；账号清单以令牌池（overview.accounts）为准，
+        // 已删除的账号即使历史里还有记录也不再出现在侧栏/总览里。
         const map = new Map();
         history.forEach((rec) => {
           (rec.accounts || []).forEach((acct) => {
@@ -1179,7 +1183,30 @@
             snap.ts = rec.ts;
           });
         });
-        const list = Array.from(map.values()).sort((a, b) => a.idx - b.idx);
+        const snaps = Array.from(map.values());
+        let list;
+        if (metaList.length) {
+          list = metaList.map((m) => {
+            const name = String(m.name || "");
+            const masked = !name || name.indexOf("*") >= 0;
+            let snap = snaps.find((s) => name && s.name === name) || null;
+            if (!snap && masked) snap = map.get(m.idx) || null;
+            if (!snap) {
+              snap = { idx: m.idx, name: name || ("账号" + m.idx), nickname: m.nickname || "", acct: {}, rec: {}, ts: "" };
+            }
+            return {
+              idx: m.idx,
+              name: name || snap.name,
+              nickname: m.nickname || snap.nickname || "",
+              acct: snap.acct || {},
+              rec: snap.rec || {},
+              ts: snap.ts || "",
+            };
+          });
+        } else {
+          list = snaps;
+        }
+        list.sort((a, b) => a.idx - b.idx);
         list.forEach((s) => {
           s.credits = creditsOf(s.acct);
           s.level = s.acct.level;
@@ -1323,6 +1350,8 @@
           const th = thMap[a.idx];
           if (th && th.state === "expired") {
             alerts.push({ type: "error", text: label + "：登录凭据已过期，请到账号详情页点击「重新扫码登录」。" });
+          } else if (th && th.state === "revoked") {
+            alerts.push({ type: "error", text: label + "：登录凭据已被服务端吊销（到期日只是令牌声明，不能当真），请到账号详情页点击「重新扫码登录」。" });
           } else if (th && th.state === "access_expired") {
             alerts.push({ type: "warning", text: label + "：访问令牌已过期，下次运行会自动续期，也可在操作中心刷新 Token。" });
           }
@@ -1352,6 +1381,8 @@
         const th = this.selectedTokenHealth;
         if (th && th.state === "expired") {
           alerts.push({ type: "error", text: "登录凭据已过期：请点击右上角「重新扫码登录」用微信扫码更新凭据（历史记录会保留）。" });
+        } else if (th && th.state === "revoked") {
+          alerts.push({ type: "error", text: "登录凭据已被服务端吊销：下面的到期日只是令牌里的声明，服务端可随时提前吊销。请点击右上角「重新扫码登录」。" });
         } else if (th && th.state === "access_expired") {
           alerts.push({ type: "warning", text: "访问令牌已过期：下次运行会自动续期，也可到操作中心点「刷新 Token 续期」立即处理。" });
         }
@@ -1401,6 +1432,12 @@
       },
       accountHistoryRows() {
         const idx = this.route.accountIdx;
+        const sel = this.selectedAccount;
+        const name = (sel && sel.name && String(sel.name).indexOf("*") < 0) ? String(sel.name) : "";
+        if (name) {
+          const byName = this.historyRows.filter((r) => r.name === name);
+          if (byName.length) return byName;
+        }
         return this.historyRows.filter((r) => r.idx === idx);
       },
       filteredHistoryRows() {
@@ -1574,7 +1611,13 @@
       },
       "route.accountIdx"() { this.$nextTick(() => this.paintVisibleCharts()); },
       trendRange() { this.$nextTick(() => this.paintAccountChart()); },
-      overview() { this.$nextTick(() => this.paintVisibleCharts()); }
+      overview() {
+        this.$nextTick(() => this.paintVisibleCharts());
+        if (this.route.name === "account" && this.overview && Array.isArray(this.overview.accounts)
+            && !this.accounts.some((a) => a.idx === this.route.accountIdx)) {
+          location.hash = "#/overview";
+        }
+      }
     },
     mounted() {
       this.applyRoute(parseRoute());

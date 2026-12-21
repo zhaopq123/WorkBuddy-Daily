@@ -22,14 +22,18 @@
 """
 import base64
 import gzip
+import hashlib
 import json
 import os
 import re
 import secrets
+import ssl
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -46,6 +50,13 @@ ENV_FILE = os.path.join(BASE_DIR, ".env")
 ACTION_LOG_FILE = os.path.join(STATE_DIR, "action_last.log")
 ASSET_DIR = os.path.join(BASE_DIR, "assets")
 PID_FILE = os.path.join(STATE_DIR, "scheduler.pid")
+TOKEN_PROBE_URL = "https://www.workbuddy.cn/v2/activity/growth/heatmap"
+TOKEN_PROBE_TTL = 300          # 在线探活缓存秒数：JWT exp 未到也可能被服务端提前吊销
+TOKEN_PROBE_RETRY_TTL = 30     # 探活结果未知（超时/网络异常）时缩短重试间隔
+TOKEN_PROBE_TIMEOUT = 5
+_TOKEN_PROBE_CACHE = {}        # at 指纹 -> {"alive": True/False/None, "checked": epoch}
+_TOKEN_PROBE_INFLIGHT = set()
+_TOKEN_PROBE_LOCK = threading.Lock()
 STATIC_MIME = {
     ".js": "application/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -586,8 +597,50 @@ def trigger_query():
     return start_action("query")
 
 
+def _probe_token_alive(at):
+    """只读探活：返回 True(200) / False(401 被吊销) / None(网络异常等未知)。"""
+    if not at:
+        return None
+    try:
+        req = urllib.request.Request(
+            TOKEN_PROBE_URL,
+            headers={"Authorization": "Bearer " + at, "Accept": "application/json",
+                     "User-Agent": "WorkBuddy-Daily-Dashboard"},
+        )
+        ctx = ssl._create_unverified_context()
+        with urllib.request.urlopen(req, timeout=TOKEN_PROBE_TIMEOUT, context=ctx) as resp:
+            return 200 <= resp.status < 300
+    except urllib.error.HTTPError as exc:
+        return False if exc.code == 401 else None
+    except Exception:
+        return None
+
+
+def _schedule_token_probe(key, at):
+    """后台线程探活，不阻塞 /api/overview；结果写入缓存。"""
+    with _TOKEN_PROBE_LOCK:
+        if key in _TOKEN_PROBE_INFLIGHT:
+            return
+        _TOKEN_PROBE_INFLIGHT.add(key)
+
+    def run():
+        try:
+            alive = _probe_token_alive(at)
+            _TOKEN_PROBE_CACHE[key] = {"alive": alive, "checked": int(time.time())}
+        finally:
+            with _TOKEN_PROBE_LOCK:
+                _TOKEN_PROBE_INFLIGHT.discard(key)
+
+    threading.Thread(target=run, daemon=True).start()
+
+
 def token_health():
-    """各账号 Token 到期情况：ok / access_expired（仅 AT 过期，可自动续期）/ expired（RT 过期需重登）。"""
+    """各账号 Token 状态：ok / access_expired（仅 AT 过期，可自动续期）/ expired（RT 过期需重登）
+    / revoked（JWT 未到期但服务端已吊销，需重新扫码）。
+
+    JWT exp 只是本地声明：实测 2026-12-20/21 三个账号的令牌 exp 在 2027-01 中旬，
+    却被服务端直接吊销（401）。所以对未过期的真实令牌再做一次只读探活（5 分钟缓存）。
+    """
     try:
         with open(STORE_FILE, encoding="utf-8") as fh:
             store = json.load(fh)
@@ -602,7 +655,8 @@ def token_health():
         entry = entry if isinstance(entry, dict) else {}
         at = str(entry.get("access_token") or "")
         rt = str(entry.get("refresh_token") or "")
-        at_exp = _jwt_claims(at).get("exp")
+        at_claims = _jwt_claims(at)
+        at_exp = at_claims.get("exp")
         rt_exp = _jwt_claims(rt).get("exp")
         at_exp = int(at_exp) if isinstance(at_exp, (int, float)) else None
         rt_exp = int(rt_exp) if isinstance(rt_exp, (int, float)) else None
@@ -612,10 +666,23 @@ def token_health():
             state = "access_expired"
         else:
             state = "ok"
+        alive = None
+        # 只探活 WorkBuddy 签发域的真实令牌；单测里的假 JWT 无 iss，不联网
+        real_issuer = "workbuddy.cn" in str(at_claims.get("iss") or "")
+        if at and real_issuer and state != "expired":
+            fp = hashlib.sha1(at.encode("utf-8")).hexdigest()
+            cached = _TOKEN_PROBE_CACHE.get(fp)
+            ttl = TOKEN_PROBE_TTL if (cached and cached.get("alive") is not None) else TOKEN_PROBE_RETRY_TTL
+            if cached is None or now - int(cached.get("checked") or 0) > ttl:
+                _schedule_token_probe(fp, at)
+            if cached is not None:
+                alive = cached.get("alive")
+            if alive is False:
+                state = "revoked"
         result.append({"idx": idx, "name": str(key),
                        "nickname": nicks.get(str(key), ""),
                        "access_exp": at_exp,
-                       "refresh_exp": rt_exp, "state": state})
+                       "refresh_exp": rt_exp, "state": state, "alive": alive})
     return result
 
 
@@ -817,7 +884,7 @@ def build_overview():
         "scheduler": scheduler_status(),
         "busy": _workbuddy_busy(),
         "token_health": token_health(),
-        "meta": {"host": HOST, "port": PORT, "version": "1.3.0"},
+        "meta": {"host": HOST, "port": PORT, "version": "1.3.1"},
     }
 
 

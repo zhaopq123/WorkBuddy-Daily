@@ -2341,6 +2341,57 @@ class CoreBehaviorTests(unittest.TestCase):
             self.assertTrue(Path(state_path).exists())
             self.assertIn("真实对话兜底成功", " ".join(logs))
 
+    def test_daily_activity_skips_chat_fallback_for_desktop_terminal_token(self):
+        calls = {"chat": 0}
+
+        def webchat2(session, kind, prompt):
+            calls["chat"] += 1
+            return "conversation-id", "OK", "message-id"
+
+        def b64(obj):
+            raw = json.dumps(obj).encode("utf-8")
+            return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+        fake_at = ".".join((
+            b64({"alg": "RS256"}),
+            b64({"terminal_type": "desktop", "sub": "uid-1"}),
+            "sig",
+        ))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = str(Path(temp_dir) / "activity-state.json")
+            old_state = os.environ.get("WORKBUDDY_ACTIVITY_STATE")
+            os.environ["WORKBUDDY_ACTIVITY_STATE"] = state_path
+            try:
+                module = load_functions(
+                    "_new_conversation_id", "_new_message_id", "_jwt_payload_local",
+                    "_at_is_desktop_terminal", "t_daily_activity",
+                    os=os, json=json, time=time, uuid=uuid, base64=base64,
+                    CBDOMAIN="https://www.codebuddy.cn",
+                    WORKBUDDY_UA_CN="WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0",
+                    beijing_today=lambda: __import__("datetime").date(2026, 10, 22),
+                    _env_enabled=lambda name, default=True: True,
+                    _heatmap_today_score=lambda session: 0,
+                    report=lambda *args, **kwargs: 200,
+                    webchat2=webchat2,
+                )
+                logs = []
+                session = type("Session", (), {
+                    "headers": {"Authorization": "Bearer " + fake_at},
+                    "get": lambda self, url, **kwargs: FakeResponse(payload={
+                        "data": {"streak": {"days": 1}},
+                    }),
+                })()
+                module["t_daily_activity"](session, "uid-1", "nick", logs.append)
+            finally:
+                if old_state is None:
+                    os.environ.pop("WORKBUDDY_ACTIVITY_STATE", None)
+                else:
+                    os.environ["WORKBUDDY_ACTIVITY_STATE"] = old_state
+
+            self.assertEqual(0, calls["chat"])
+            self.assertFalse(Path(state_path).exists())
+            self.assertIn("跳过真实对话兜底", " ".join(logs))
+
     def test_daily_activity_does_not_persist_unconfirmed_score(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             state_path = str(Path(temp_dir) / "activity-state.json")

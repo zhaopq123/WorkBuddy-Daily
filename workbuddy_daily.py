@@ -2471,6 +2471,24 @@ def _heatmap_today_score(s):
         return None
 
 
+def _at_is_desktop_terminal(s):
+    """当前会话 AT 是否带桌面端终端声明（terminal_type=desktop）。
+
+    2026-12-20/21 实测：账号 2/3/4 的登录令牌带 terminal_type=desktop，脚本在
+    「每日活跃·真实对话兜底」里拿它调网页对话接口（/console/webchat/*、
+    /console/chat/completions），失败一次后上游立刻吊销该账号全部会话（AT/RT
+    全失效，连桌面端一起被踢下线）。账号 1 的旧令牌无此声明，兜底一直成功。
+    因此带桌面声明的令牌一律不做网页真实对话兜底。
+    """
+    try:
+        auth = str(s.headers.get("Authorization") or "").strip()
+        tok = auth.split(" ", 1)[1].strip() if " " in auth else auth
+        payload = _jwt_payload_local(tok)
+        return str(payload.get("terminal_type") or "").strip().lower() == "desktop"
+    except Exception:
+        return False
+
+
 def t_daily_activity(s, uid, nick, log):
     """点亮成长中心活跃连登。
 
@@ -2511,6 +2529,10 @@ def t_daily_activity(s, uid, nick, log):
     _force_raw = (os.environ.get("WORKBUDDY_ACTIVITY_FORCE_CHAT") or "").strip().lower()
     if globals().get("ACTIVITY_FORCE_CHAT", False) or _force_raw in ("1", "true", "yes", "on"):
         log("   🔥每日活跃: 强制真实对话模式（跳过合成事件）")
+        _desktop_guard = globals().get("_at_is_desktop_terminal")
+        if _desktop_guard and _desktop_guard(s):
+            log("   🔥每日活跃: 桌面端登录令牌，跳过网页真实对话（避免触发上游吊销会话）")
+            return
         score = _heatmap_today_score(s)
         if score and score > 0:
             log("   🔥每日活跃: 热力图已有点数 %s 分，无需补" % score)
@@ -2593,10 +2615,14 @@ def t_daily_activity(s, uid, nick, log):
     elif score > 0:
         log("   🔥每日活跃: 热力图已点亮 %s 分" % score)
     elif _env_enabled("WORKBUDDY_ACTIVITY_CHAT_FALLBACK", True):
-        log("   🔥每日活跃: 合成事件未计分，尝试一次真实对话兜底")
-        ok, score = _ping()
-        if ok:
-            log("   🔥每日活跃: 真实对话兜底成功，热力图 %s 分" % score)
+        _desktop_guard = globals().get("_at_is_desktop_terminal")
+        if _desktop_guard and _desktop_guard(s):
+            log("   🔥每日活跃: 桌面端登录令牌，跳过真实对话兜底（网页对话接口会触发上游吊销会话）")
+        else:
+            log("   🔥每日活跃: 合成事件未计分，尝试一次真实对话兜底")
+            ok, score = _ping()
+            if ok:
+                log("   🔥每日活跃: 真实对话兜底成功，热力图 %s 分" % score)
     else:
         log("   🔥每日活跃: 合成事件未计分，真实对话兜底已关闭")
 
