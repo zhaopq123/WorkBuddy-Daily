@@ -1367,7 +1367,7 @@
             if (end && now) {
               const days = (end.getTime() - now.getTime()) / 86400000;
               if (days >= 0 && days <= 7) {
-                alerts.push({ type: "warning", text: label + "：" + (ck.activity_name || "签到活动") + " 将在 " + Math.ceil(days) + " 天内结束（" + String(ck.end_time).slice(0, 10) + "）。" });
+                alerts.push({ type: "error", text: label + "：" + (ck.activity_name || "签到活动") + " 将在 " + Math.ceil(days) + " 天内结束（" + String(ck.end_time).slice(0, 10) + "）。" });
               }
             }
           }
