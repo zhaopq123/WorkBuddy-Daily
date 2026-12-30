@@ -1114,7 +1114,7 @@
                 <el-button size="small" link @click="resetDbScheduleDefault">默认</el-button>
                 <el-button size="small" link @click="toggleDbLogs">{{ dbLogVisible ? '收起日志' : '日志' }}</el-button>
               </div>
-              <div style="font-size:11.5px;color:var(--app-muted);line-height:1.6">由统一调度器执行，不与 WorkBuddy 并发抢资源；与 WB 补签重叠的整 10 分时刻（07:10–12:50）自动跳过。支持上游 Cookie 滑动续期自动捕获。</div>
+              <div style="font-size:11.5px;color:var(--app-muted);line-height:1.6">由统一调度器独立执行，不占 WorkBuddy 令牌，你设定的每个时间点都会严格执行（留空则暂停自动签到）。支持上游 Cookie 滑动续期自动捕获。</div>
             </div>
           </div>
 
