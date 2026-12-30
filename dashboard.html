@@ -1093,7 +1093,6 @@
           <div class="panel v3-panel">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
               <div>
-                <div style="font-size:15px;font-weight:600">WorkBuddy 签到操作中心</div>
                 <div style="font-size:12px;color:var(--app-sub);margin-top:2px">选择账号与任务执行 · 签到与操作结果实时显示在下方</div>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -1162,7 +1161,6 @@
           <div class="panel v3-panel">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:16px">
               <div>
-                <div style="font-size:15px;font-weight:600">豆包签到操作中心</div>
                 <div style="font-size:12px;color:var(--app-sub);margin-top:2px">自动签到 {{ dbScheduleTimesText }} · 先只读核实未签才领取，每个账号每天最多一次领取</div>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -1204,7 +1202,7 @@
               </div>
               <div class="action-card">
                 <div class="action-name"><span>添加 / 重登账号</span><el-tag size="small" effect="plain">官方登录</el-tag></div>
-                <div class="action-desc">支持抖音 APP 扫码、手机号验证码或 Cookie 导入；老账号重登保留备注名。</div>
+                <div class="action-desc">支持豆包/飞书 App 扫码、手机号验证码或 Cookie 导入；老账号重登保留备注名。</div>
                 <div class="action-foot"><el-button size="small" @click="openDbLogin('')">去登录</el-button></div>
               </div>
             </div>
@@ -1241,7 +1239,7 @@
                 </el-table-column>
                 <el-table-column label="当前可用额度" width="130" align="right">
                   <template v-slot:default="s">
-                    <span v-if="s.row.available_total !== null && s.row.available_total !== undefined" class="mono" style="font-weight:600;color:var(--app-primary)">{{ s.row.available_total }}</span>
+                    <span v-if="s.row.available_total !== null && s.row.available_total !== undefined" class="mono" style="font-weight:600;color:var(--app-primary)">{{ fmtNum(s.row.available_total) }}</span>
                     <span v-else style="font-size:12px;color:var(--app-muted)">点刷新获取</span>
                   </template>
                 </el-table-column>
@@ -1364,11 +1362,14 @@
             <div class="panel v3-panel">
               <div class="panel-head">
                 <h3>赠送额度明细与过期时间</h3>
-                <span class="panel-hint">{{ (dbDetail && dbDetail.panel_at) ? ('积分更新于 ' + fmtDbTimeShort(dbDetail.panel_at)) : '正在加载积分明细' }} · 按到期日先后排序</span>
+                <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+                  <span class="panel-hint">{{ (dbDetail && dbDetail.panel_at) ? ('积分更新于 ' + fmtDbTimeShort(dbDetail.panel_at)) : '正在加载积分明细' }} · 按到期日先后排序</span>
+                  <el-checkbox v-if="dbUsedBucketCount > 0" v-model="dbShowUsedBuckets" size="small">显示已用完（{{ dbUsedBucketCount }}）</el-checkbox>
+                </div>
               </div>
               <div v-if="dbDetail && dbDetail.panel_error" style="font-size:12px;color:var(--el-color-warning);margin-bottom:10px">提示：{{ dbDetail.panel_error }}（以下展示最近一次成功查询的数据）</div>
               <div class="v3-table-wrap" v-if="dbQuotaBuckets.length">
-                <el-table :data="dbQuotaBuckets" size="default" class="v3-table">
+                <el-table :data="dbQuotaBuckets" size="default" class="v3-table" :row-class-name="dbBucketRowClass">
                   <el-table-column prop="name" label="来源" min-width="150"></el-table-column>
                   <el-table-column prop="total" label="总额" width="100" align="right"><template v-slot:default="s"><span class="mono">{{ s.row.total }}</span></template></el-table-column>
                   <el-table-column prop="used" label="已用" width="100" align="right"><template v-slot:default="s"><span class="mono">{{ s.row.used }}</span></template></el-table-column>
@@ -1377,7 +1378,7 @@
                   <el-table-column label="状态" width="125"><template v-slot:default="s"><span class="v3-pill" :class="s.row.status_kind === 'urgent' ? 'warn' : (s.row.status_kind === 'used' ? 'muted' : 'ok')">{{ s.row.status_label }}</span></template></el-table-column>
                 </el-table>
               </div>
-              <el-empty v-else description="暂无赠送额度明细，点「刷新积分与状态」实时查询" :image-size="50"></el-empty>
+              <el-empty v-else :description="(dbPanel.buckets && dbPanel.buckets.length) ? (dbUsedBucketCount ? '当前批次均已用完，可勾选上方「显示已用完」查看全部批次' : '暂无未用完的赠送额度') : '暂无赠送额度明细，点「刷新积分与状态」实时查询'" :image-size="50"></el-empty>
             </div>
 
             <div class="two-col-db">
@@ -1538,20 +1539,24 @@
     <el-tabs v-model="dbLoginTab" @tab-change="onDbTabChange">
             <el-tab-pane label="扫码登录" name="qr">
         <div v-if="!dbQr.img" style="text-align:center;padding:18px 0">
-          <p style="margin:0 0 14px;color:var(--el-text-color-secondary);font-size:13px">请用「豆包 App」或「飞书 App」扫码，确认后自动添加到看板</p>
-          <el-button type="primary" :loading="dbQr.loading" @click="startDbQr">生成登录二维码</el-button>
-          <div v-if="dbQr.msg" style="margin-top:12px;color:var(--el-color-danger);font-size:12px">{{ dbQr.msg }}</div>
+          <p style="margin:0 0 14px;color:var(--el-text-color-secondary);font-size:13px">由豆包官网实时生成原版登录码，确认后自动入库</p>
+          <el-button type="primary" :loading="dbQr.loading" @click="startDbQr">{{ dbQr.loading ? '正在生成官方二维码（约 10-20 秒）…' : '生成登录二维码' }}</el-button>
+          <div v-if="dbQr.msg && dbQr.status === 'error'" style="margin:12px auto 0;max-width:380px">
+            <el-alert type="warning" :closable="false" :title="dbQr.msg" style="border-radius:8px"></el-alert>
+            <div style="margin-top:10px;display:flex;justify-content:center;gap:8px">
+              <el-button size="small" @click="switchDbTab('sms')">改用手机号登录</el-button>
+              <el-button size="small" plain @click="switchDbTab('cookie')">改用 Cookie 导入</el-button>
+            </div>
+          </div>
         </div>
         <div v-else style="text-align:center;padding:4px 0 8px">
-          <img :src="dbQr.img" alt="豆包登录二维码" :style="{width:'220px',height:'220px',display:'block',margin:'4px auto 10px',border:'1px solid var(--el-border-color)',borderRadius:'8px',background:'#fff',opacity: dbQr.status === 'risk_blocked' ? 0.45 : 1}">
-          <div style="margin-bottom:8px"><el-tag size="small" :type="dbQrTagType">{{ dbQr.status === 'risk_blocked' ? '扫码被拒（2046）' : dbQrStatusText }}</el-tag></div>
-          <div v-if="dbQr.status === 'risk_blocked'" style="margin:0 auto 12px;max-width:400px;text-align:left">
-            <el-alert type="warning" :closable="false" show-icon title="刚才那次扫码被拒了（2046）" description="豆包网页扫码要用「豆包 App」或「飞书 App」内自带的「扫一扫」。如果你刚才是用抖音 App、微信或手机相机扫的，就会报这个错。点下方「刷新二维码」拿新码，换豆包 App 重新扫。" style="border-radius:8px"></el-alert>
-          </div>
-          <div v-else style="margin:0 auto 8px;max-width:390px;font-size:14px;font-weight:600;line-height:1.5;color:var(--app-text)">请用「豆包 App」或「飞书 App」内的扫一扫</div>
-          <div style="margin:0 auto 12px;max-width:390px;line-height:1.6;font-size:12px;color:var(--el-text-color-secondary);white-space:normal;word-break:break-word;padding:0 4px">不要用抖音 App、微信或手机相机扫（会报错或只打开网页）。扫完在手机上点「确认登录」。</div>
+          <img :src="dbQr.img" alt="豆包登录二维码" style="width:220px;height:220px;display:block;margin:4px auto 10px;border:1px solid var(--el-border-color);border-radius:8px;background:#fff">
+          <div style="margin-bottom:10px"><el-tag size="small" :type="dbQrTagType">{{ dbQrStatusText }}</el-tag></div>
+          <div v-if="dbQr.status === 'expired' || dbQr.status === 'failed' || dbQr.status === 'error'" style="margin:0 auto 10px;max-width:390px;font-size:12px;color:var(--el-color-warning)">{{ dbQr.msg || '二维码已失效，请点击「刷新二维码」' }}</div>
+          <div style="margin:0 auto 8px;max-width:390px;font-size:14px;font-weight:600;line-height:1.5;color:var(--app-text)">请用「豆包 App」或「飞书 App」内的扫一扫</div>
+          <div style="margin:0 auto 12px;max-width:390px;line-height:1.6;font-size:12px;color:var(--el-text-color-secondary);padding:0 4px">不要用抖音 App、微信或手机相机扫。扫完在手机上点「确认登录」，看板会自动完成入库。</div>
           <div style="display:flex;justify-content:center;gap:8px;margin-bottom:10px">
-            <el-button size="small" :type="dbQr.status === 'risk_blocked' ? 'primary' : 'default'" :loading="dbQr.loading" @click="refreshDbQr">刷新二维码</el-button>
+            <el-button size="small" :type="dbQr.status === 'expired' || dbQr.status === 'failed' ? 'primary' : 'default'" :loading="dbQr.loading" @click="refreshDbQr">刷新二维码</el-button>
             <el-button size="small" text @click="startDbQr">重新生成</el-button>
           </div>
           <div style="font-size:12px;color:var(--el-text-color-secondary)">不方便扫码？也可切上方「手机号登录」或「Cookie 导入」</div>
@@ -1864,6 +1869,7 @@
         dbScheduleNew: "",
         dbScheduleSaving: false,
         dbScheduleDirty: false,
+        dbShowUsedBuckets: false,
         dbRenameVisible: false,
         dbRenameOld: "",
         dbRenameNew: "",
@@ -2462,20 +2468,35 @@
         return (this.dbAccounts || []).find((r) => r.name === this.route.dbName) || null;
       },
       dbPanel() { return (this.dbDetail && this.dbDetail.panel) || {}; },
-      dbQuotaBuckets() { return this.dbPanel.buckets || []; },
+      dbAllBucketsSorted() {
+        const arr = (this.dbPanel.buckets || []).slice();
+        return arr.sort((x, y) => {
+          const ax = Number(x.remaining || 0) > 0 ? 0 : 1;
+          const ay = Number(y.remaining || 0) > 0 ? 0 : 1;
+          if (ax !== ay) return ax - ay;
+          return Number(x.end_ms || 0) - Number(y.end_ms || 0);
+        });
+      },
+      dbUsedBucketCount() {
+        return (this.dbPanel.buckets || []).filter((b) => Number(b.remaining || 0) <= 0).length;
+      },
+      dbQuotaBuckets() {
+        const all = this.dbAllBucketsSorted;
+        return this.dbShowUsedBuckets ? all : all.filter((b) => Number(b.remaining || 0) > 0);
+      },
       dbAvailTotalText() {
         const v = this.dbPanel.available_total;
         if (v !== null && v !== undefined) return Number(v).toLocaleString() + " 点";
         return "查询中";
       },
       dbEarliestText() {
-        const live = this.dbQuotaBuckets.filter((b) => b.remaining > 0);
+        const live = this.dbAllBucketsSorted.filter((b) => b.remaining > 0);
         if (!live.length) return this.dbPanel.available_total !== undefined && this.dbPanel.available_total !== null ? "暂无未用完的赠送额度" : "点「刷新积分与状态」获取到期时间";
         const b = live[0];
         return "最早到期 " + String(b.end_text).slice(5, 16) + "（剩 " + b.remaining + " 点）";
       },
       dbEarliestWarn() {
-        const live = this.dbQuotaBuckets.filter((b) => b.remaining > 0);
+        const live = this.dbAllBucketsSorted.filter((b) => b.remaining > 0);
         return live.length ? live[0].days_left !== null && live[0].days_left <= 7 : false;
       },
       dbTodayShortText() {
@@ -2630,9 +2651,8 @@
         });
       },
       dbQrStatusText() {
-        if (this.dbQr.msg) return this.dbQr.msg;
-        const map = { idle: "待生成二维码", pending: "等待扫码…", scanned: "已扫码，请在手机上确认…", expired: "二维码已过期", refused: "已取消扫码", failed: "登录失败", success: "登录成功" };
-        return map[this.dbQr.status] || this.dbQr.status;
+        const map = { idle: "待生成二维码", pending: "等待扫码", scanned: "已扫码，待手机确认", expired: "二维码已过期", refused: "已取消扫码", failed: "登录失败", error: "获取失败", risk_blocked: "扫码被拒", success: "登录成功" };
+        return map[this.dbQr.status] || "处理中";
       },
       dbQrTagType() {
         const s = this.dbQr.status;
@@ -2656,6 +2676,7 @@
         if (this.route.name === "doubao_account") return "豆包 · 签到状态 · 赠送额度与过期时间 · 签到明细记录";
         if (this.route.name === "records") return "签到流水、Token/Cookie 续期流水、任务运行与排程日志";
         if (this.route.name === "account" && this.selectedAccount) return "WorkBuddy · " + this.dispName(this.selectedAccount) + " · 积分与到期 · Token 续期";
+        if (this.route.name === "account") return "WorkBuddy · 账号详情";
         if (this.route.name === "operations") return "WorkBuddy 签到、成长任务与互动玩法执行";
         return "看板外观与 Token 自动续期设置";
       },
@@ -2840,6 +2861,7 @@
         return "danger";
       },
       dbRowClass(scope) { return (scope.row && scope.row.enabled === false) ? "sub-row" : ""; },
+      dbBucketRowClass(ctx) { return (ctx && ctx.row && Number(ctx.row.remaining || 0) <= 0) ? "sub-row" : ""; },
       cookieAgeText(row) {
         if (row.cookie_updated_at) return "Cookie 更新 " + String(row.cookie_updated_at).slice(5, 16).replace("T", " ");
         return row.added_at ? "添加于 " + String(row.added_at).slice(5, 16).replace("T", " ") : "";
@@ -3139,7 +3161,7 @@
           const resp = await apiFetch("/api/doubao/login/qr/start", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ label: this.dbLabel, force: this.dbForce }), cache: "no-store"
-          }, 30000);
+          }, 90000);
           const data = await resp.json();
           if (!resp.ok || !data.ok || !data.qr) throw new Error(data.error || ("HTTP " + resp.status));
           this.dbQr.state = data.state;
@@ -3151,7 +3173,7 @@
           this.startDbQrTimers();
         } catch (err) {
           this.dbQr.status = "error";
-          this.dbQr.msg = (err && err.name === "AbortError") ? "获取二维码超时，请点下方按钮重试" : ((err && err.message) || "获取二维码失败");
+          this.dbQr.msg = (err && err.name === "AbortError") ? "官方二维码生成超时（首次启动浏览器较慢），请点击「生成登录二维码」重试" : ((err && err.message) || "获取二维码失败");
           this.dbQr.img = "";
         } finally {
           this.dbQr.loading = false;
@@ -3164,8 +3186,8 @@
         try {
           const resp = await apiFetch("/api/doubao/login/qr/refresh", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ state: this.dbQr.state }), cache: "no-store"
-          }, 30000);
+            body: JSON.stringify({ state: this.dbQr.state, label: this.dbLabel, force: this.dbForce }), cache: "no-store"
+          }, 90000);
           const data = await resp.json();
           if (!resp.ok || !data.ok || !data.qr) {
             await this.startDbQr();

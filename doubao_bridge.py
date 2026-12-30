@@ -498,7 +498,7 @@ def _qr_bridge_start(body: dict, is_refresh: bool = False):
 
 def _qr_bridge_poll(state: str):
     try:
-        data = _qr_bridge_call("/qr/poll", {"state": state}, timeout=35.0)
+        data = _qr_bridge_call("/qr/poll", {"state": state}, timeout=25.0)
     except Exception:
         return 200, {"ok": True, "status": "pending", "message": "扫码服务连接波动，正在重试…"}
     if not isinstance(data, dict):
