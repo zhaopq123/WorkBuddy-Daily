@@ -4,7 +4,8 @@
 
 为什么不用 crond：Termux 的 cronie 1.7.2 靠 /etc/passwd 解析 spool 用户名，
 Android 上 /etc/passwd 为空，查不到用户会静默跳过所有任务（2026-12-03 实测），
-crond 服务也可能长期处于 down 状态。因此这里自己按 10 秒轮询触发，不依赖系统 cron。
+crond 服务长期处于 down 状态。因此这里自己按 10 秒轮询触发，不依赖系统 cron。
+crontab 中旧的 WorkBuddy 三行已于 2026-12-30 全部注释停用（crond 服务也保持 down），避免日后被拉起双跑。
 
 由 runit 托管（$PREFIX/var/service/wbdaily）：开机自启，挂了自动拉起。
 排程（2026-12-16 从原 crontab 迁移）：
@@ -38,6 +39,7 @@ BUDDY_MINUTES = (5, 25, 45)
 POLL_SECONDS = 10
 LOG_ROTATE_BYTES = 5 * 1024 * 1024
 LOG_KEEP_LINES = 3000
+ROTATE_INTERVAL_SECONDS = 3600
 # 单轮任务硬性上限（秒）。补签几十秒；全流程实测约 8-10 分钟/账号，
 # 3 个账号约 25-30 分钟（活动任务有判据延迟，每个等约 2 分钟），
 # 上限必须明显大于正常耗时，否则会把正常全流程误杀（2026-12-17 实测 20 分钟上限
@@ -71,6 +73,15 @@ def retry_times():
 
 
 RETRY_TIMES = retry_times()
+
+
+def should_merge_into_full(kind, full_running):
+    """全流程运行期间，补签与 Buddy 巡检是否直接并入全流程而不排队等宽限。
+
+    全流程自身执行签到与 Buddy 玩法；此时 retry/buddy 空等 300 秒只会每天固定刷出
+    假 GIVEUP（实测 07:15/07:25/12:15/12:25），并做大量无谓并发扫描尝试。
+    """
+    return bool(full_running) and kind in ("retry", "buddy")
 
 
 def jobs_at(now):
@@ -235,13 +246,17 @@ def main():
     pending = {}
     running = {}
     current_day = None
+    last_rotate = 0.0
     while True:
         try:
             now = datetime.now()
             day = now.strftime("%Y-%m-%d")
-            if current_day != day:
-                current_day = day
+            day_changed = current_day != day
+            if day_changed or time.time() - last_rotate >= ROTATE_INTERVAL_SECONDS:
                 rotate_logs()
+                last_rotate = time.time()
+            if day_changed:
+                current_day = day
                 done = set(key for key in done if day in key)
                 pending = {k: v for k, v in pending.items() if day in k}
             for kind in list(running):
@@ -268,13 +283,13 @@ def main():
                                 "first": time.time(), "attempts": 0}
             for key in list(pending):
                 item = pending[key]
-                if item["kind"] == "buddy":
-                    full = running.get("full")
-                    if full is not None and full.poll() is None:
-                        # 全流程自身会做 Buddy 巡检，无需补跑
-                        done.add(key)
-                        pending.pop(key, None)
-                        continue
+                full = running.get("full")
+                full_alive = full is not None and full.poll() is None
+                if should_merge_into_full(item["kind"], full_alive):
+                    # 全流程自身会做签到与 Buddy 巡检，无需空等补跑产生假 GIVEUP
+                    done.add(key)
+                    pending.pop(key, None)
+                    continue
                 quiet = item["attempts"] > 0
                 item["attempts"] += 1
                 if launch(item["kind"], item["label"], item["args"], running, quiet=quiet):

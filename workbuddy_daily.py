@@ -530,6 +530,28 @@ def _state_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
 
+HELP_TEXT = """WorkBuddy Daily 多账号签到与成长任务工具
+
+用法: python workbuddy_daily.py [选项]
+选项:
+  --query               只读查询积分/用量/签到状态，不执行任务
+  --only N              只运行第 N 个账号（1 起，且不能超过账号总数）
+  --tasks a,b           只执行指定任务（如 checkin,travel,lottery）
+  --skip-tasks a,b      跳过指定任务（如 lottery）
+  --sign-retry-only     只处理补签队列中已到点的账号
+  --buddy-tick          只执行 Buddy 轻量巡检（旅行领礼物/盲盒/出发）
+  --refresh             刷新全部账号的 Token 续期
+  --no-desktop          跳过桌面任务
+  --gap SEC             写动作间隔秒数（最低 1.0）
+  --mp-gap SEC          小程序对话事件间隔秒数
+  --activity-force-chat 开启每日活跃真实对话兜底（桌面声明令牌仍自动跳过）
+  -h, --help            显示本帮助并退出（不加载账号、不发起任何网络请求）
+"""
+if "--help" in sys.argv or "-h" in sys.argv:
+    print(HELP_TEXT)
+    sys.exit(0)
+
+
 STATE_DIR = _state_dir()
 REFRESH_STORE = os.path.join(STATE_DIR, "wb_refresh_tokens.json")
 TOKEN_FILE = os.path.join(STATE_DIR, "WORKBUDDY_ACCESS_TOKEN.txt")
@@ -540,6 +562,7 @@ SIGN_RETRY_DELAYS = (10 * 60, 40 * 60)
 
 # 固定锁文件不可删除：所有进程必须锁住同一个文件，而不是原子替换的状态文件。
 _TOKEN_STORE_THREAD_LOCK = threading.Lock()
+_PRINT_LOCK = threading.Lock()
 
 
 @contextmanager
@@ -1079,12 +1102,54 @@ def _refresh_account_once(acc, log):
             # 关键回退：令牌池里的 RT 可能已被服务端吊销（invalid_grant: refresh token revoked），
             # 而用户刚在环境变量里换了新的 RT。上面为了协作会优先载入令牌池的旧值，
             # 这里用「用户显式提供的 RT」再试一次，避免换了 RT 却仍用旧值续期（issue #71）。
-            fallback_rt = str(acc.get("refresh_token") or "")
-            if fallback_rt and fallback_rt != refresh_token:
-                log("  🔄 令牌池 RT 已失效（%s），改用环境变量提供的新 RT 重试"
-                    % str(next_refresh)[:60])
+            fallback_rt = ""
+            fallback_at = str(acc.get("access_token") or "")
+            try:
+                import os as _os
+                raw_env = str(_os.environ.get("WORKBUDDY_REFRESH_TOKEN", "") or "")
+                target_user = str(user or "").strip()
+                for line in raw_env.replace("@", "\n").replace("&", "\n").splitlines():
+                    line = line.strip().strip('"').strip("'").strip()
+                    if not line or "$wbEncrypted" in line or '"envelope"' in line:
+                        continue
+                    parts = line.split(":", 2)
+                    cand_user, cand_at, cand_rt = "", "", ""
+                    if len(parts) == 3:
+                        cand_user, cand_at, cand_rt = parts[0].strip(), parts[1].strip(), parts[2].strip()
+                    elif len(parts) == 2:
+                        a, b = parts[0].strip(), parts[1].strip()
+                        if a.startswith("eyJ"):
+                            cand_at, cand_rt = a, b
+                        else:
+                            cand_user, cand_rt = a, b
+                    elif line.startswith("eyJ"):
+                        cand_rt = line
+                    if not cand_rt or cand_rt == refresh_token:
+                        continue
+                    cand_name = cand_user
+                    if not cand_name and cand_rt.startswith("eyJ"):
+                        try:
+                            import base64 as _b64
+                            import json as _json
+                            seg = cand_rt.split(".")[1]
+                            seg += "=" * (-len(seg) % 4)
+                            cand_name = str((_json.loads(_b64.urlsafe_b64decode(seg)) or {}).get("preferred_username") or "").strip()
+                        except Exception:
+                            cand_name = ""
+                    # 严格核对候选属于当前账号（行首手机号或 JWT preferred_username 与 user 一致），绝不串号
+                    if not target_user or cand_name != target_user:
+                        continue
+                    fallback_rt = cand_rt
+                    if cand_at:
+                        fallback_at = cand_at
+                    break
+            except Exception:
+                fallback_rt = ""
+            if fallback_rt:
+                log("  🔄 令牌池 RT 续期失败（%s），尝试环境变量中本账号的新 RT"
+                    % str(next_refresh)[:40])
                 try:
-                    access_token, next_refresh = refresh_one(fallback_rt, acc.get("access_token", ""))
+                    access_token, next_refresh = refresh_one(fallback_rt, fallback_at)
                 except Exception as exc:
                     log("  ❌ 回退续期异常: %s" % str(exc)[:80])
                     return False
@@ -1194,8 +1259,33 @@ def load_accounts():
         sys.exit(1)
 
 
+def _parse_only_index(argv, count):
+    """解析并校验 --only N（1-based 第 N 个账号），返回 0-based 索引；未指定返回 None。
+
+    非法格式、缺值、0 或负数、超出账号总数一律抛 SystemExit(2)，
+    杜绝负数索引静默落到 ACCOUNTS[-1]（最后一个账号）或 IndexError 裸崩。
+    """
+    import sys as _sys
+    argv = list(argv or [])
+    if "--only" not in argv:
+        return None
+    pos = argv.index("--only")
+    raw = argv[pos + 1] if pos + 1 < len(argv) else None
+    try:
+        num = int(str(raw).strip(), 10)
+    except (TypeError, ValueError):
+        num = None
+    total = max(0, int(count))
+    if num is None or num < 1 or num > total:
+        _sys.stderr.write(
+            "❌ --only 参数无效: %r（需要 1~%d 之间的整数，当前共 %d 个账号）\n"
+            % (raw if raw is not None else "<缺失>", total, total))
+        raise SystemExit(2)
+    return num - 1
+
+
 ACCOUNTS = load_accounts()
-ONLY = int(sys.argv[sys.argv.index("--only") + 1]) - 1 if "--only" in sys.argv else None
+ONLY = _parse_only_index(sys.argv, len(ACCOUNTS))
 if ONLY is not None:
     ACCOUNTS = [ACCOUNTS[ONLY]]
 # --only 时保留原始账号序号（1-based）：run_account 的 idx = i + 1 + ACCOUNT_BASE_IDX
@@ -1239,14 +1329,18 @@ TASK_ONLY = _parse_task_filter(os.environ.get("WORKBUDDY_TASKS") or os.environ.g
 TASK_SKIP = _parse_task_filter(os.environ.get("WORKBUDDY_SKIP_TASKS"))
 if "--tasks" in sys.argv:
     try:
-        TASK_ONLY = _parse_task_filter(sys.argv[sys.argv.index("--tasks") + 1])
+        _tasks_val = sys.argv[sys.argv.index("--tasks") + 1]
     except IndexError:
-        pass
+        sys.stderr.write("❌ --tasks 缺少任务代号参数（如 --tasks checkin,travel）\n")
+        sys.exit(2)
+    TASK_ONLY = _parse_task_filter(_tasks_val)
 if "--skip-tasks" in sys.argv:
     try:
-        TASK_SKIP |= _parse_task_filter(sys.argv[sys.argv.index("--skip-tasks") + 1])
+        _skip_val = sys.argv[sys.argv.index("--skip-tasks") + 1]
     except IndexError:
-        pass
+        sys.stderr.write("❌ --skip-tasks 缺少任务代号参数\n")
+        sys.exit(2)
+    TASK_SKIP |= _parse_task_filter(_skip_val)
 
 
 def want(*codes):
@@ -1280,7 +1374,11 @@ def new_api(tok):
 
 
 def api_retry(s, method, url, body=None, retries=3, gap=1.0, **kw):
-    """带指数退避重试的 API 请求：网络错误/5xx 自动重试，4xx 不重试。"""
+    """带递增间隔退避重试的 API 请求：网络错误/5xx 自动重试，4xx 不重试。"""
+    try:
+        retries = max(1, int(retries))
+    except (TypeError, ValueError):
+        retries = 1
     last_err = None
     for i in range(1, retries + 1):
         try:
@@ -4176,6 +4274,9 @@ def _desktop_fingerprint_fallback(s, uid, nick, log, need_rich, need_skill):
 
 
 
+_BENEFIT_STATE_LOCK = threading.RLock()
+
+
 def _benefit_state_path():
     return (os.environ.get("WORKBUDDY_BENEFIT_STATE", "").strip()
             or BENEFIT_STATE_FILE)
@@ -4193,11 +4294,18 @@ def _benefit_state_load():
 
 def _benefit_state_save(state):
     path = _benefit_state_path()
-    temp_path = path + ".tmp"
-    with open(temp_path, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(state, handle, ensure_ascii=False, indent=2)
-        handle.write("\n")
-    os.replace(temp_path, path)
+    temp_path = "%s.tmp-%d-%d" % (path, os.getpid(), time.time_ns())
+    try:
+        with open(temp_path, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(state, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+        os.replace(temp_path, path)
+    except Exception:
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+        raise
 
 
 def _benefit_guard_key(kind, uid, end_time):
@@ -4210,13 +4318,20 @@ def _benefit_guard_get(kind, uid, end_time):
 
 
 def _benefit_guard_mark(kind, uid, end_time, status, actual_credit=None):
-    state = _benefit_state_load()
-    state[_benefit_guard_key(kind, uid, end_time)] = {
-        "status": status,
-        "actual_credit": actual_credit,
-        "recorded_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-    }
-    _benefit_state_save(state)
+    def _update():
+        state = _benefit_state_load()
+        state[_benefit_guard_key(kind, uid, end_time)] = {
+            "status": status,
+            "actual_credit": actual_credit,
+            "recorded_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        _benefit_state_save(state)
+    lock = globals().get("_BENEFIT_STATE_LOCK")
+    if lock is not None:
+        with lock:
+            _update()
+    else:
+        _update()
 
 
 def _benefit_status(s, path):
@@ -6777,7 +6892,12 @@ def run_account(idx, acc, do_desktop):
     def log(m):
         ts = time.strftime("%H:%M:%S")
         line = "[%s][%s] %s" % (ts, tag, m)
-        print(line)
+        lock = globals().get("_PRINT_LOCK")
+        if lock is not None:
+            with lock:
+                print(line, flush=True)
+        else:
+            print(line)
         msgs.append(line)
 
     summary = {"idx": idx, "note": acc.get("note", ""), "credits": "", "usage": "", "growth": "",
@@ -7558,10 +7678,16 @@ def _dashboard_record(mode, summaries, started_at=None):
                 with open(path, encoding="utf-8", errors="replace") as handle:
                     lines = handle.readlines()
                 if len(lines) > DASHBOARD_HISTORY_LIMIT:
-                    tmp = path + ".tmp"
-                    with open(tmp, "w", encoding="utf-8") as handle:
-                        handle.writelines(lines[-DASHBOARD_HISTORY_LIMIT:])
-                    os.replace(tmp, path)
+                    tmp = "%s.tmp-%d-%d" % (path, os.getpid(), time.time_ns())
+                    try:
+                        with open(tmp, "w", encoding="utf-8") as handle:
+                            handle.writelines(lines[-DASHBOARD_HISTORY_LIMIT:])
+                        os.replace(tmp, path)
+                    except OSError:
+                        try:
+                            os.unlink(tmp)
+                        except OSError:
+                            pass
         except OSError:
             pass
     except Exception:

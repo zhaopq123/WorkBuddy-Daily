@@ -1,12 +1,13 @@
 name: 🌱 WorkBuddy Daily
 
 on:
-  schedule:
-    # 北京时间 07:17 / 12:17 / 23:37（GitHub cron 用 UTC，北京时间 = UTC+8）
-    # 避开整点高峰；GitHub schedule 仍可能延迟，不能保证准点。
-    - cron: "17 23 * * *"    # 07:17
-    - cron: "17 4 * * *"     # 12:17
-    - cron: "37 15 * * *"    # 23:37
+  # 默认不启用云端定时（2026-12-30）：日常调度已由 vivo 本地 runit 服务 wbdaily（scheduler.py）承担。
+  # 若开启云端 schedule 且配置了 Secrets.WORKBUDDY_REFRESH_TOKEN，云端 RT 刷新轮换会与本地令牌池互踢失效。
+  # 确需云端执行时请先用 workflow_dispatch 手动触发，并确保另一端的调度器已暂停。
+  # schedule:
+  #   - cron: "17 23 * * *"    # 北京时间 07:17
+  #   - cron: "17 4 * * *"     # 北京时间 12:17
+  #   - cron: "37 15 * * *"    # 北京时间 23:37
   workflow_dispatch:          # 支持手动触发
 
 permissions:
@@ -32,7 +33,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install deps
-        run: pip install requests
+        run: pip install -r requirements.txt
 
       - name: Restore benefit guard
         uses: actions/cache@v4

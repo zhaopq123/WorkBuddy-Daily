@@ -129,6 +129,9 @@ exec python3 scheduler.py >> logs/scheduler.out.log 2>&1
 
 说明：单个任务操作会同时执行「领取奖励 / 任务受理」等幂等步骤；旅行、盲盒、抽奖会消耗能量。执行期间调度器不会同时触发其它任务；看板服务重启后若原任务状态丢失，页面会提示重新查看日志。
 
+**手动操作超时看门狗**：手动触发的操作自带时间上限（全流程 / 一键日常 45 分钟，`query` / `refresh` 5 分钟，其他单项操作 10 分钟）；超过上限会强制结束该进程组、标记失败并释放占用，不会永久卡在「已有操作正在执行（409）」。
+**防错位保护**：手动指定账号操作与删除账号都会附带当前行 `name` 参数，后端执行前核对令牌池对应位置的账号是否一致；若页面未刷新导致序号错位，返回 `409` 拒绝执行，避免误操作或误删相邻账号。
+
 **签到失败怎么办**：页面会显示失败原因与建议——瞬时失败已自动进入补签队列（可稍后再点手动签到）；账号受限需到官方客户端确认；企业版账号无个人签到体系。
 
 **账号过期怎么办**：
@@ -148,9 +151,9 @@ exec python3 scheduler.py >> logs/scheduler.out.log 2>&1
 | GET | `/api/logs?file=cron.log&lines=200` | 指定日志尾部（仅 `logs/` 下 `.log`，最多 2000 行） |
 | GET | `/healthz` | 健康检查 |
 | POST | `/api/query` | 立即后台执行一次只读查询（有任务在跑时返回 409） |
-| POST | `/api/actions` | 执行账号操作 `{ "action": "checkin", "idx": 1 }`（`idx` 省略或 `null` 表示全部账号） |
+| POST | `/api/actions` | 执行账号操作 `{ "action": "checkin", "idx": 1, "name": "..." }`（`idx` 省略或 `null` 表示全部账号；`name` 可选用于防序号错位校验） |
 | GET | `/api/action-status` | 当前或最近一次操作的执行状态、退出码与输出 |
-| DELETE | `/api/accounts/<idx>` | 删除本地账号凭据（同步清理令牌池、AT 文件与 .env） |
+| DELETE | `/api/accounts/<idx>` | 删除本地账号凭据（同步清理令牌池、AT 文件与 .env；支持 `?name=` 防错位误删） |
 | POST | `/api/login/wechat/start` | 创建官方扫码登录会话 |
 | POST | `/api/login/wechat/poll` | 轮询登录结果 `{ "state": "..." }` |
 
@@ -165,8 +168,9 @@ exec python3 scheduler.py >> logs/scheduler.out.log 2>&1
 
 ## ⚠️ 安全提示
 
-- 看板的写接口（`/api/query`、`/api/login/wechat/*`）**没有鉴权**，默认监听 `0.0.0.0:8091`，设计用途是**本机局域网访问**（手机、电脑同一 Wi-Fi）
-- **不要把 8091 端口直接暴露到公网**；如需远程访问，请通过反向代理加 HTTPS 与访问控制（Basic Auth / VPN / Tailscale 等）
+- **跨站写保护（默认开启）**：所有 `POST` / `DELETE` 写接口会校验 `Origin` / `Referer` / `Sec-Fetch-Site`，拦截浏览器跨站请求（CSRF）；同源看板页面和本机/局域网 `curl` 脚本正常使用不受影响
+- **可选访问令牌鉴权 `WBDASH_TOKEN`（默认未启用）**：在 `.env` 中设置 `WBDASH_TOKEN=<随机长字符串>` 并重启 `wbdash` 后，所有 `/api/*` 接口（除 `/healthz`）都要求携带 `X-WBDash-Token` 请求头；在浏览器看板「设置 → 访问令牌」填入相同值保存即可（保存在当前浏览器 `localStorage`）。设置后「添加账号」等写接口也必须带有效令牌
+- 看板默认监听 `0.0.0.0:8091`，设计用途仍是**本机局域网访问**（手机、电脑同一 Wi-Fi）；**不要把 8091 端口直接暴露到公网**，远程访问请用反向代理加 HTTPS 与访问控制（VPN / Tailscale 等）
 - 不希望被局域网其他设备访问时，可设置 `WBDASH_HOST=127.0.0.1` 再通过 SSH 端口转发访问
 
 ## 🧪 测试
