@@ -1,13 +1,13 @@
 <div align="center">
 
-# 🌱 WorkBuddy Daily · 多账号签到看板
+# 🌱 AI 签到台 · ai-checkin
 
-**WorkBuddy 每日签到自动化 + 多账号可视化管理台**
+**WorkBuddy × 豆包 多平台自动签到与可视化管理控制台**
 
-积分趋势 · 成长任务 · 套餐明细 · 签到活动 · 操作中心 · 运行日志
+WorkBuddy 签到/积分/成长任务 · 豆包天天领额度 · 多账号排程 · 自动续期与失效提醒 · 签到日历 · 运行日志
 
-[![GitHub](https://img.shields.io/badge/GitHub-zhaopq123%2FWorkBuddy--Daily-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/zhaopq123/WorkBuddy-Daily)
-[![Gitee](https://img.shields.io/badge/Gitee-zhaopq%2FWorkBuddy--Daily-c71d23?style=for-the-badge&logo=gitee&logoColor=white)](https://gitee.com/zhaopq/WorkBuddy-Daily)
+[![GitHub](https://img.shields.io/badge/GitHub-zhaopq123%2Fai--checkin-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/zhaopq123/ai-checkin)
+[![Gitee](https://img.shields.io/badge/Gitee-zhaopq%2Fai--checkin-c71d23?style=for-the-badge&logo=gitee&logoColor=white)](https://gitee.com/zhaopq/ai-checkin)
 [![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Vue](https://img.shields.io/badge/Vue-3-42b883?style=for-the-badge&logo=vue.js&logoColor=white)](https://vuejs.org/)
 [![License](https://img.shields.io/badge/License-MIT-2ea44f?style=for-the-badge)](LICENSE)
@@ -20,9 +20,9 @@
 
 ## 📌 项目简介
 
-一个自托管的 WorkBuddy 多账号管理方案：后台自动完成每日签到、成长任务、互动玩法与领奖，前台通过 **Web 管理台** 随时查看积分趋势、套餐到期、签到进度，并支持手动签到、伙伴旅行领积分、账号过期处理等操作。
+**AI 签到台（ai-checkin）** 是一个自托管的多平台签到管理控制台，统一整合 **WorkBuddy** 与 **豆包「天天领额度」** 两条业务线，内置各自独立签到核心模块（`workbuddy_daily.py` 与 `doubao_core.py`），无需外部子系统。后台由统一轻量调度器执行定时签到，前台通过 **Web 控制台** 一屏查看双平台进度、积分与额度趋势、套餐到期、签到日历与运行日志。
 
-- **后端**：Python 标准库 HTTP 服务 + 轻量调度器，不依赖系统 crond
+- **后端**：Python 标准库 HTTP 服务 + 轻量统一调度器（内置豆包核心 `doubao_core.py`），不依赖系统 crond
 - **前端**：Vue 3 + Element Plus + Chart.js，全部依赖本地化，不依赖外部 CDN，无需构建
 - **部署**：单机 / Termux / 手机 Termux+runit / 青龙均可运行
 
@@ -82,6 +82,15 @@
 </td>
 </tr>
 </table>
+
+### 🍀 豆包「天天领额度」签到（内置 `doubao_core.py`）
+
+- **内置自包含**：核心签到模块内嵌于项目，账号配置与每日账本存放于本地 `state/doubao/`（已加入 `.gitignore`）
+- **多方式添加账号**：扫码登录（官方抖音 APP 扫码体系，异常自动换干净会话）/ 手机号验证码 / Cookie 导入；同账号重登原地更新 Cookie 并保留备注与配置
+- **账号管理**：备注名原地重命名（历史账本同步迁移）、账号启用/停用开关、手动签到二次确认
+- **自动续期与失效提醒**：自动捕获上游响应下发的滑动续期 Cookie 并安全回写；只读巡检识别登录失效（710012001）自动红标并在总览告警
+- **签到统计**：近 30 天签到日历热力格、近 14 天完成趋势图、每日账本明细
+- **页面可配排程**：在控制台直接增删每天自动签到时间点（保存约 10 秒内生效），支持暂停/恢复自动签到；与 WorkBuddy 补签冲突时刻自动错峰
 
 ---
 
@@ -210,6 +219,13 @@ python3 -m unittest discover -s tests -q
 ```
 
 ---
+
+## 豆包签到整合（v1.5.0）
+
+本看板（`:8091`）可直接管理本机豆包子系统（`Doubao-Checkin`）的多账号签到：侧边栏「豆包多账号」或总览页「豆包多账号签到」入口进入。
+
+- 添加账号与 WorkBuddy 一样在弹窗里完成：支持**扫码登录**（官方二维码 + 自动轮询/换码）、**手机号验证码登录**（60 秒限发、官方 `mix_mode` 编码、滑块安全验证自动提示改扫码）以及 Cookie 导入兜底。
+- 签到动作复用豆包子系统原生 `doubao_checkin.py run` 与每日账本，定时签到已收编进 WorkBuddy `wbdaily`（`scheduler.py`）统一排程（原 `doubaosched` 已停用，不会双跑）。详见 `DASHBOARD.md`。
 
 ## ⚠️ 安全提示
 

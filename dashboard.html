@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0f766e">
 <meta name="description" content="WorkBuddy 多账号签到看板：积分趋势、成长任务、套餐明细、签到活动与运行日志">
-<title>WorkBuddy 签到看板</title>
+<title>AI 签到台 · WorkBuddy 与豆包签到控制台</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f766e'/%3E%3Cpath d='M19 33l9 9 17-19' fill='none' stroke='%23d5f5ef' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="assets/vendor/element-plus.css">
 <link rel="stylesheet" href="assets/vendor/element-plus-dark.css">
@@ -297,6 +297,35 @@
     .interval-text { display: none; }
     .top-actions .btn-label { display: none; }
   }
+  /* ── AI 签到台 v2.0 双平台卡片、日历与趋势 ── */
+  .plat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
+  .plat-card { position: relative; overflow: hidden; border: 1px solid var(--app-border-soft); border-radius: 12px; padding: 16px 18px; background: var(--app-card, var(--el-bg-color)); }
+  .plat-card.db-card { border-top: 3px solid var(--el-color-success); }
+  .plat-card.wb-card { border-top: 3px solid var(--app-primary); }
+  .plat-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+  .plat-title { font-size: 15px; font-weight: 650; display: flex; align-items: center; gap: 8px; }
+  .plat-metrics { display: flex; flex-wrap: wrap; gap: 18px; margin: 10px 0 12px; }
+  .plat-metric .v { font-size: 24px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
+  .plat-metric .k { font-size: 12px; color: var(--app-muted); margin-top: 4px; }
+  .plat-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--app-muted); border-top: 1px dashed var(--app-border-soft); padding-top: 10px; }
+  .cal-wrap { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 7px; }
+  @media (max-width: 1100px) { .cal-wrap { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+  .cal-cell { aspect-ratio: 1 / 1; min-height: 36px; border-radius: 7px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 10px; line-height: 1.15; cursor: default; border: 1px solid var(--app-border-soft); color: var(--app-muted); transition: transform .12s ease; }
+  .cal-cell:hover { transform: translateY(-1px); border-color: var(--app-primary); }
+  .cal-cell .d { font-weight: 600; font-size: 11px; }
+  .cal-lv0 { background: var(--el-fill-color-light); color: var(--app-muted); }
+  .cal-lv1 { background: rgba(103, 194, 58, 0.18); color: var(--el-color-success); border-color: rgba(103, 194, 58, 0.25); }
+  .cal-lv2 { background: rgba(103, 194, 58, 0.36); color: var(--el-color-success); border-color: rgba(103, 194, 58, 0.4); }
+  .cal-lv3 { background: rgba(103, 194, 58, 0.68); color: #fff; border-color: rgba(103, 194, 58, 0.7); }
+  .cal-err { background: rgba(245, 108, 108, 0.22); color: var(--el-color-danger); border-color: rgba(245, 108, 108, 0.35); }
+  .bars-wrap { display: flex; align-items: flex-end; gap: 8px; height: 168px; padding: 8px 4px 0; border-bottom: 1px solid var(--app-border-soft); }
+  .bar-col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; min-width: 0; }
+  .bar-fill { width: 100%; max-width: 26px; border-radius: 5px 5px 0 0; background: linear-gradient(180deg, var(--app-primary) 0%, rgba(64, 158, 255, 0.45) 100%); min-height: 3px; transition: height .3s ease; }
+  .bar-lbl { font-size: 10px; color: var(--app-muted); margin-top: 6px; white-space: nowrap; }
+  .tag-list { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .sub-row { opacity: .58; }
+  @media (max-width: 860px) { .plat-grid { grid-template-columns: minmax(0, 1fr); } .cal-wrap { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+
   @media (max-width: 560px) {
     .top-actions .interval-select { display: none; }
     .panel { padding: 13px 13px; }
@@ -315,15 +344,16 @@
       <div class="brand">
         <div class="brand-mark"><el-icon><circle-check></circle-check></el-icon></div>
         <div>
-          <div class="brand-name">WorkBuddy 看板</div>
-          <div class="brand-sub">签到 · 积分 · 成长监控</div>
+          <div class="brand-name">AI 签到台</div>
+          <div class="brand-sub">WorkBuddy × 豆包 · 自动签到中枢</div>
         </div>
       </div>
       <nav class="nav">
+        <div class="nav-group-title"><span>工作台</span></div>
         <button class="nav-item" :class="{ active: route.name === 'overview' }" @click="go('overview')">
-          <el-icon><odometer></odometer></el-icon><span>总览</span>
+          <el-icon><odometer></odometer></el-icon><span>总览（双平台）</span>
         </button>
-        <div class="nav-group-title"><span>账号</span><span>{{ accounts.length }}</span></div>
+        <div class="nav-group-title"><span>WorkBuddy 账号</span><span>{{ accounts.length }}</span></div>
         <button v-for="a in accounts" :key="a.idx" class="nav-item"
                 :class="{ active: route.name === 'account' && route.accountIdx === a.idx }"
                 :title="a.nickname && a.nickname !== a.name ? dispName(a) + '（' + a.name + '）' : a.name"
@@ -332,7 +362,11 @@
           <span class="nav-ellipsis">{{ dispName(a) }}</span>
           <span class="nav-extra">Lv.{{ a.level === null || a.level === undefined ? '—' : a.level }}</span>
         </button>
-        <div class="nav-group-title"><span>数据与运维</span></div>
+        <div class="nav-group-title"><span>豆包签到</span><span v-if="dbOverview && dbOverview.available && dbOverview.counts">{{ dbOverview.counts.total || 0 }}</span></div>
+        <button class="nav-item" :class="{ active: route.name === 'doubao' }" @click="go('doubao')">
+          <el-icon><coin></coin></el-icon><span>豆包账号与统计</span>
+        </button>
+        <div class="nav-group-title"><span>运维与系统</span></div>
         <button class="nav-item" :class="{ active: route.name === 'operations' }" @click="go('operations')">
           <el-icon><operation></operation></el-icon><span>操作中心</span>
         </button>
@@ -353,7 +387,7 @@
           <span v-if="schedulerPid" class="mono">PID {{ schedulerPid }}</span>
         </div>
         <div class="foot-line">
-          <span>v{{ meta.version || '1.4.0' }}</span>
+          <span>v{{ meta.version || '2.0.0' }}</span>
           <span>·</span>
           <span>已运行 {{ fmtDuration(overview && overview.server_uptime_sec) }}</span>
         </div>
@@ -388,8 +422,11 @@
           <el-tooltip content="刷新看板" placement="bottom">
             <el-button size="small" circle @click="manualRefresh"><el-icon><refresh></refresh></el-icon></el-button>
           </el-tooltip>
-          <el-button size="small" type="primary" @click="openLoginDialog">
-            <el-icon><plus></plus></el-icon><span class="btn-label">添加账号</span>
+          <el-button v-if="route.name === 'doubao'" size="small" type="primary" @click="openDbLogin('')">
+            <el-icon><plus></plus></el-icon><span class="btn-label">添加豆包账号</span>
+          </el-button>
+          <el-button v-else size="small" type="primary" @click="openLoginDialog">
+            <el-icon><plus></plus></el-icon><span class="btn-label">添加 WB 账号</span>
           </el-button>
         </div>
       </header>
@@ -399,6 +436,44 @@
 
         <!-- ══════════ 总览 ══════════ -->
         <div v-if="route.name === 'overview'">
+          <div class="plat-grid">
+            <div class="plat-card wb-card">
+              <div class="plat-head">
+                <span class="plat-title"><el-icon><circle-check></circle-check></el-icon>WorkBuddy 每日签到</span>
+                <el-tag size="small" type="success" effect="light">今日 {{ todaySummary }}</el-tag>
+              </div>
+              <div class="plat-metrics">
+                <div class="plat-metric"><div class="v">{{ todaySummary }}</div><div class="k">今日签到状态</div></div>
+                <div class="plat-metric"><div class="v">{{ fmtNum(totalCredits) }}</div><div class="k">剩余总积分</div></div>
+                <div class="plat-metric"><div class="v">{{ maxStreak }}<span style="font-size:13px;font-weight:400"> 天</span></div><div class="k">最高签到连签</div></div>
+              </div>
+              <div class="plat-foot">
+                <span>全流程 07:00 / 12:00 / 23:30 · 补签 07:10–12:50</span>
+                <el-button size="small" link type="primary" @click="go('operations')">进入 WB 操作中心 →</el-button>
+              </div>
+            </div>
+            <div class="plat-card db-card">
+              <div class="plat-head">
+                <span class="plat-title"><el-icon><coin></coin></el-icon>豆包「天天领额度」签到</span>
+                <el-tag size="small" :type="(dbOverview && dbOverview.counts && dbOverview.counts.issues) ? 'danger' : 'success'" effect="light">
+                  {{ dbOverview && dbOverview.available ? ('已完成 ' + (dbOverview.counts.done || 0) + '/' + (dbOverview.counts.total || 0)) : '未加载' }}
+                </el-tag>
+              </div>
+              <div class="plat-metrics" v-if="dbOverview && dbOverview.available">
+                <div class="plat-metric"><div class="v" style="color:var(--el-color-success)">{{ dbOverview.counts.done || 0 }}</div><div class="k">今日已签</div></div>
+                <div class="plat-metric"><div class="v">{{ dbOverview.counts.pending || 0 }}</div><div class="k">待处理</div></div>
+                <div class="plat-metric"><div class="v" :style="{ color: (dbOverview.counts.issues || 0) ? 'var(--el-color-danger)' : 'inherit' }">{{ dbOverview.counts.issues || 0 }}</div><div class="k">异常 / 失效</div></div>
+              </div>
+              <div v-else class="plat-metrics"><div style="color:var(--app-muted);font-size:13px">豆包数据加载中或暂不可用</div></div>
+              <div class="plat-foot">
+                <span>下次自动签到 {{ (dbOverview && dbOverview.next_run && dbOverview.next_run.at) || '—' }}</span>
+                <div>
+                  <el-button size="small" link type="primary" @click="go('doubao')">管理豆包 →</el-button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div class="stat-grid">
             <div class="stat-card">
               <div><div class="stat-label">账号总数</div><div class="stat-value">{{ accounts.length }}</div><div class="stat-foot">已接入令牌池</div></div>
@@ -420,6 +495,12 @@
 
           <div v-if="globalAlerts.length" class="alert-list">
             <el-alert v-for="(al, i) in globalAlerts" :key="i" :title="al.text" :type="al.type" :closable="false" show-icon></el-alert>
+          </div>
+
+          <div v-if="overview && overview.doubao && overview.doubao.counts && overview.doubao.counts.issues > 0" style="margin-bottom:14px">
+            <el-alert type="warning" :closable="false" show-icon
+                      :title="'豆包签到有 ' + overview.doubao.counts.issues + ' 个异常（可能含登录失效）'"
+                      description="可前往「豆包账号与统计」查看失效原因并一键重新登录。"></el-alert>
           </div>
 
           <div class="panel">
@@ -487,7 +568,7 @@
               <div v-if="scheduleRows.length">
                 <div v-for="row in scheduleRows" :key="row.time + row.kind" class="sched-row" :class="{ next: row.current }">
                   <span class="sched-time mono">{{ row.time.slice(5) }}</span>
-                  <el-tag size="small" :type="row.kind === 'full' ? 'success' : 'warning'" effect="light">{{ row.kind === 'full' ? '全流程' : '补签' }}</el-tag>
+                  <el-tag size="small" :type="row.kind === 'full' ? 'success' : (row.kind === 'doubao' ? 'primary' : 'warning')" effect="light">{{ row.kind === 'full' ? '全流程' : (row.kind === 'doubao' ? '豆包' : (row.kind === 'buddy' ? '巡检' : '补签')) }}</el-tag>
                   <span class="sched-label">{{ row.label }}</span>
                   <span class="sched-count">{{ row.countdown }}</span>
                 </div>
@@ -774,7 +855,7 @@
             <div v-if="scheduleRows.length">
               <div v-for="row in scheduleRows" :key="row.time + row.kind" class="sched-row" :class="{ next: row.current }">
                 <span class="sched-time mono">{{ row.time }}</span>
-                <el-tag size="small" :type="row.kind === 'full' ? 'success' : 'warning'" effect="light">{{ row.kind === 'full' ? '全流程' : '补签' }}</el-tag>
+                <el-tag size="small" :type="row.kind === 'full' ? 'success' : (row.kind === 'doubao' ? 'primary' : 'warning')" effect="light">{{ row.kind === 'full' ? '全流程' : (row.kind === 'doubao' ? '豆包' : (row.kind === 'buddy' ? '巡检' : '补签')) }}</el-tag>
                 <span class="sched-label">{{ row.label }}</span>
                 <span class="sched-count">{{ row.countdown }}</span>
               </div>
@@ -864,6 +945,163 @@
           </div>
         </div>
 
+        <!-- ══════════ 豆包多账号（AI 签到台 v2.0） ══════════ -->
+        <div v-if="route.name === 'doubao'">
+          <el-alert v-if="dbLoadError" class="alert-list" type="error" :closable="false" show-icon :title="dbLoadError" style="margin-bottom:14px"></el-alert>
+          <el-alert v-if="dbData && dbData.available === false" class="alert-list" type="warning" :closable="false" show-icon
+                    :title="dbData.error || '豆包模块未就绪'" style="margin-bottom:14px"></el-alert>
+          <el-alert v-if="dbExpiredNames.length" class="alert-list" type="error" :closable="false" show-icon style="margin-bottom:14px"
+                    :title="'检测到登录失效：' + dbExpiredNames.join('、')"
+                    description="Cookie 已过期或失效（710012001），请点击对应账号右侧「更多 → 重新登录」扫码或手机号验证更新，原备注与配置自动保留。"></el-alert>
+
+          <div class="stat-grid">
+            <div class="stat-card">
+              <div><div class="stat-label">豆包账号数</div><div class="stat-value">{{ dbCounts.total }}</div><div class="stat-foot">已启用 {{ dbEnabledCount }} · 停用 {{ dbCounts.total - dbEnabledCount }}</div></div>
+              <div class="stat-icon"><el-icon><user></user></el-icon></div>
+            </div>
+            <div class="stat-card">
+              <div><div class="stat-label">今日已完成</div><div class="stat-value" style="color:var(--el-color-success)">{{ dbCounts.done }}</div><div class="stat-foot">已领取 / 今日已签</div></div>
+              <div class="stat-icon"><el-icon><circle-check></circle-check></el-icon></div>
+            </div>
+            <div class="stat-card">
+              <div><div class="stat-label">待处理</div><div class="stat-value">{{ dbCounts.pending }}</div><div class="stat-foot">今日未签 / 未处理</div></div>
+              <div class="stat-icon"><el-icon><timer></timer></el-icon></div>
+            </div>
+            <div class="stat-card">
+              <div><div class="stat-label">异常或失效</div><div class="stat-value" :style="{ color: dbCounts.issues ? 'var(--el-color-danger)' : 'inherit' }">{{ dbCounts.issues }}</div><div class="stat-foot">无签到任务 {{ dbCounts.no_task || 0 }} 个</div></div>
+              <div class="stat-icon"><el-icon><monitor></monitor></el-icon></div>
+            </div>
+          </div>
+
+          <!-- 自动签到排程（页面可编辑，保存即生效） -->
+          <div class="panel">
+            <div class="panel-head">
+              <h3>自动签到排程</h3>
+              <span class="panel-hint">下次自动执行：{{ (dbData && dbData.next_run && dbData.next_run.at) || '—' }} · 由统一调度器执行（保存后约 10 秒内生效，无需重启）</span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
+              <div class="tag-list">
+                <el-tag v-for="(t, i) in dbScheduleInput" :key="t + i" closable size="default" effect="plain" @close="removeDbTime(i)">{{ t }}</el-tag>
+                <span v-if="!dbScheduleInput.length" style="font-size:12px;color:var(--el-color-warning)">未配置时间点（当前暂停自动签到）</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px">
+                <el-input v-model="dbScheduleNew" size="small" placeholder="如 18:30" style="width:96px" maxlength="5" @keyup.enter="addDbTime"></el-input>
+                <el-button size="small" @click="addDbTime">+ 添加</el-button>
+              </div>
+              <el-button size="small" type="primary" :loading="dbScheduleSaving" @click="saveDbSchedule">保存排程</el-button>
+              <el-button size="small" text @click="resetDbScheduleDefault">恢复默认 4 时点</el-button>
+            </div>
+            <div style="font-size:12px;color:var(--app-muted);margin-top:8px">
+              提示：与 WorkBuddy 补签重叠的整 10 分钟时刻（07:10–12:50）会自动跳过以防并发，建议选非整 10 分时刻。手动「签到」按钮也会触发二次确认。
+            </div>
+          </div>
+
+          <!-- 账号管理 -->
+          <div class="panel">
+            <div class="panel-head">
+              <h3>豆包账号管理</h3>
+              <span class="panel-hint">上游滑动续期 Cookie 自动捕获回写 · 停用账号自动跳过签到</span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+              <el-button size="small" type="primary" @click="openDbLogin('')"><el-icon><plus></plus></el-icon><span style="margin-left:4px">添加豆包账号</span></el-button>
+              <el-button size="small" type="success" plain :loading="dbRunning" @click="runDbCheckin('')">立即签到（全部启用账号）</el-button>
+              <el-button size="small" :loading="dbLiveLoading" @click="runDbLiveCheck('')">只读刷新状态</el-button>
+              <el-button size="small" :loading="dbLoading" @click="loadDoubao(false)">刷新列表</el-button>
+              <el-button size="small" text @click="toggleDbLogs">{{ dbLogVisible ? '收起日志' : '查看豆包日志' }}</el-button>
+            </div>
+            <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
+                      title="安全规则：先只读查任务面板，未签才领取；每个账号每天最多一次领取请求，写失败当天不再重试。定时由统一调度器按上方排程执行（原独立豆包服务已下线）。"></el-alert>
+
+            <el-table v-if="dbDisplayAccounts.length" :data="dbDisplayAccounts" size="small" border :row-class-name="dbRowClass">
+              <el-table-column label="启用" width="68" align="center">
+                <template v-slot:default="scope">
+                  <el-switch :model-value="scope.row.enabled !== false" size="small" @change="(v) => toggleDbAccount(scope.row, v)"></el-switch>
+                </template>
+              </el-table-column>
+              <el-table-column label="备注名" min-width="120" show-overflow-tooltip>
+                <template v-slot:default="scope">
+                  <div style="font-weight:600">{{ scope.row.name }}</div>
+                  <div style="font-size:11px;color:var(--app-muted)">{{ cookieAgeText(scope.row) }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="今日状态" width="118">
+                <template v-slot:default="scope">
+                  <el-tag size="small" :type="dbTagType(scope.row.status)">{{ scope.row.label }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="连签" width="72" align="right">
+                <template v-slot:default="scope">{{ scope.row.continuous_days === null || scope.row.continuous_days === undefined ? '—' : scope.row.continuous_days + ' 天' }}</template>
+              </el-table-column>
+              <el-table-column label="累计额度" width="88" align="right">
+                <template v-slot:default="scope">{{ scope.row.total_amount === null || scope.row.total_amount === undefined ? '—' : scope.row.total_amount }}</template>
+              </el-table-column>
+              <el-table-column label="最近处理" min-width="140" show-overflow-tooltip>
+                <template v-slot:default="scope"><span style="font-size:12px">{{ scope.row.last_at || '—' }}</span></template>
+              </el-table-column>
+              <el-table-column label="操作" width="205" fixed="right">
+                <template v-slot:default="scope">
+                  <el-button size="small" link type="primary" :disabled="dbRunning || scope.row.enabled === false" @click="runDbCheckin(scope.row.name)">签到</el-button>
+                  <el-button size="small" link :disabled="dbLiveLoading || scope.row.enabled === false" @click="runDbLiveCheck(scope.row.name)">查状态</el-button>
+                  <el-dropdown trigger="click" @command="(cmd) => onDbAction(cmd, scope.row)">
+                    <el-button size="small" link type="primary">更多 ▾</el-button>
+                    <template #dropdown>
+                      <el-dropdown-menu>
+                        <el-dropdown-item command="rename">修改备注名</el-dropdown-item>
+                        <el-dropdown-item command="relogin">重新登录更新 Cookie</el-dropdown-item>
+                        <el-dropdown-item command="delete" divided><span style="color:var(--el-color-danger)">删除账号</span></el-dropdown-item>
+                      </el-dropdown-menu>
+                    </template>
+                  </el-dropdown>
+                </template>
+              </el-table-column>
+            </el-table>
+            <el-empty v-else description="还没有豆包账号，点击上方「添加豆包账号」扫码或手机号登录" :image-size="70"></el-empty>
+          </div>
+
+          <!-- 30 天日历 + 14 天趋势 -->
+          <div class="two-col">
+            <div class="panel">
+              <div class="panel-head"><h3>近 30 天签到日历</h3><span class="panel-hint">深色＝全部完成 · 浅色＝部分完成</span></div>
+              <div class="cal-wrap" v-if="dbCalendarCells.length">
+                <div v-for="c in dbCalendarCells" :key="c.date" class="cal-cell" :class="c.cls" :title="c.tip">
+                  <span class="d">{{ c.day }}</span>
+                  <span>{{ c.done }}/{{ c.total }}</span>
+                </div>
+              </div>
+              <div v-else style="color:var(--app-muted);font-size:12px;padding:12px 0">暂无日历数据</div>
+            </div>
+            <div class="panel">
+              <div class="panel-head"><h3>近 14 天完成趋势</h3><span class="panel-hint">每日已完成账号数</span></div>
+              <div class="bars-wrap" v-if="dbTrendBars.length">
+                <div v-for="b in dbTrendBars" :key="b.full_date" class="bar-col" :title="b.full_date + ' 完成 ' + b.done + ' 个'">
+                  <div class="bar-fill" :style="{ height: b.pct + '%' }"></div>
+                  <div class="bar-lbl">{{ b.date }}</div>
+                </div>
+              </div>
+              <div v-else style="color:var(--app-muted);font-size:12px;padding:12px 0">暂无趋势数据</div>
+            </div>
+          </div>
+
+          <div v-if="dbLogVisible" class="panel" style="margin-bottom:0">
+            <div class="panel-head"><h3>豆包运行日志</h3><span class="panel-hint">checkin.log（已脱敏）</span></div>
+            <div v-if="dbLogLoading">加载中…</div>
+            <div v-for="(lines, fname) in (dbLogs || {})" :key="fname" style="margin-bottom:10px">
+              <div style="font-weight:600;font-size:12px;margin-bottom:4px">{{ fname }}</div>
+              <pre style="max-height:200px;overflow:auto;font-size:12px;white-space:pre-wrap;margin:0;padding:8px;border-radius:6px;background:var(--el-fill-color-light)">{{ (lines && lines.length) ? lines.join('\n') : '（暂无日志）' }}</pre>
+            </div>
+          </div>
+
+          <!-- 修改备注名弹窗 -->
+          <el-dialog v-model="dbRenameVisible" title="修改豆包备注名" width="380px" append-to-body>
+            <el-input v-model="dbRenameNew" maxlength="40" placeholder="输入新的备注名" @keyup.enter="submitDbRename"></el-input>
+            <div style="font-size:12px;color:var(--app-muted);margin-top:8px">改名后历史签到日历与账本记录自动同步到新名称。</div>
+            <template #footer>
+              <el-button size="small" @click="dbRenameVisible = false">取消</el-button>
+              <el-button size="small" type="primary" :loading="dbRenameSaving" @click="submitDbRename">保存</el-button>
+            </template>
+          </el-dialog>
+        </div>
+
         <!-- ══════════ 设置 ══════════ -->
         <div v-if="route.name === 'settings'">
           <div class="panel">
@@ -895,7 +1133,7 @@
           <div class="panel" style="margin-bottom:0">
             <div class="panel-head"><h3>关于</h3></div>
             <el-descriptions :column="2" border size="small">
-              <el-descriptions-item label="版本">{{ meta.version || '1.4.0' }}</el-descriptions-item>
+              <el-descriptions-item label="版本">{{ meta.version || '2.0.0' }}</el-descriptions-item>
               <el-descriptions-item label="服务地址">{{ meta.host }}:{{ meta.port }}</el-descriptions-item>
               <el-descriptions-item label="已运行">{{ fmtDuration(overview && overview.server_uptime_sec) }}</el-descriptions-item>
               <el-descriptions-item label="数据源">state/dashboard_history.jsonl</el-descriptions-item>
@@ -907,6 +1145,70 @@
       </main>
     </div>
   </div>
+
+  <!-- 添加豆包账号弹窗 -->
+  <el-dialog v-model="dbLoginVisible" :title="dbLabel ? ('更新账号 Cookie · ' + dbLabel) : '添加豆包账号'" width="480px" :close-on-click-modal="false" align-center class="login-dialog">
+    <div style="margin-bottom:10px">
+      <div style="font-size:12px;margin-bottom:4px;color:var(--el-text-color-secondary)">备注名（可选）</div>
+      <el-input v-model="dbLabel" maxlength="40" placeholder="不填则自动使用昵称或脱敏手机号"></el-input>
+    </div>
+    <div style="margin-bottom:10px">
+      <el-checkbox v-model="dbForce" size="small">无签到任务（工作版/企业号）也保存</el-checkbox>
+    </div>
+
+    <el-tabs v-model="dbLoginTab" @tab-change="onDbTabChange">
+      <el-tab-pane label="扫码登录" name="qr">
+        <div v-if="!dbQr.img" style="text-align:center;padding:18px 0">
+          <p style="margin:0 0 14px;color:var(--el-text-color-secondary);font-size:13px">生成豆包官方登录二维码，用手机扫码确认后自动登录并添加账号</p>
+          <el-button type="primary" :loading="dbQr.loading" @click="startDbQr">生成登录二维码</el-button>
+          <div v-if="dbQr.msg" style="margin-top:12px;color:var(--el-color-danger);font-size:12px">{{ dbQr.msg }}</div>
+        </div>
+        <div v-else style="text-align:center;padding:4px 0 8px">
+          <img :src="dbQr.img" alt="豆包登录二维码" style="width:220px;height:220px;display:block;margin:4px auto 10px;border:1px solid var(--el-border-color);border-radius:8px;background:#fff">
+          <div style="margin-bottom:8px"><el-tag size="small" :type="dbQrTagType">{{ dbQrStatusText }}</el-tag></div>
+          <div style="margin-bottom:12px;line-height:1.6;font-size:12px;color:var(--el-text-color-secondary);white-space:normal;word-break:break-word;padding:0 4px">{{ dbQr.hint }}</div>
+          <div style="margin:0 auto 10px;max-width:360px;font-size:12px;line-height:1.5;color:var(--el-color-warning);padding:0 4px">请用「抖音 APP」扫码并在手机上确认（不要用豆包 App / 微信扫）；若仍提示异常，可切上方「手机号登录」</div>
+          <div style="display:flex;justify-content:center;gap:8px">
+            <el-button size="small" :loading="dbQr.loading" @click="refreshDbQr">刷新二维码</el-button>
+            <el-button size="small" text @click="startDbQr">重新生成</el-button>
+          </div>
+        </div>
+      </el-tab-pane>
+
+      <el-tab-pane label="手机号登录" name="sms">
+        <div style="padding:4px 0 8px">
+          <el-input v-model="dbSms.mobile" maxlength="11" placeholder="11 位大陆手机号" style="margin-bottom:10px">
+            <template #append>
+              <el-button :disabled="dbSms.sending || dbSms.countdown > 0" :loading="dbSms.sending" @click="sendDbSms">
+                {{ dbSms.countdown > 0 ? dbSms.countdown + 's 后重发' : '获取验证码' }}
+              </el-button>
+            </template>
+          </el-input>
+          <el-input v-model="dbSms.code" maxlength="8" placeholder="输入短信验证码" @keyup.enter="verifyDbSms">
+            <template #append>
+              <el-button type="primary" :loading="dbSms.verifying" @click="verifyDbSms">登录并添加</el-button>
+            </template>
+          </el-input>
+          <el-alert v-if="dbSms.msg" style="margin-top:12px" :type="dbSms.ok ? 'success' : 'warning'" :title="dbSms.msg" :closable="false" show-icon></el-alert>
+          <div v-if="dbSms.useQr" style="margin-top:10px;text-align:center">
+            <el-button size="small" type="primary" plain @click="switchDbTabToQr">改用扫码登录</el-button>
+          </div>
+          <div class="interval-text" style="margin-top:10px;font-size:12px">同一手机号 60 秒内限发一次；若触发滑块等安全验证，请改用「扫码登录」。</div>
+        </div>
+      </el-tab-pane>
+
+      <el-tab-pane label="Cookie 导入" name="cookie">
+        <div style="padding:4px 0 8px">
+          <el-input v-model="dbCookie.name" maxlength="40" placeholder="备注名（必填），如：豆包主号" style="margin-bottom:10px"></el-input>
+          <el-input v-model="dbCookie.cookie" type="textarea" :rows="4" placeholder="粘贴 www.doubao.com 完整 Cookie（需含 sessionid）"></el-input>
+          <div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between">
+            <span class="interval-text" style="font-size:12px">只保存在本机 0600 配置中，不会回显</span>
+            <el-button type="primary" size="small" :loading="dbCookie.saving" @click="importDbCookie">校验并添加</el-button>
+          </div>
+        </div>
+      </el-tab-pane>
+    </el-tabs>
+  </el-dialog>
 
   <!-- 登录弹窗 -->
   <el-dialog v-model="loginVisible" width="480px" :close-on-click-modal="false" align-center class="login-dialog">
@@ -1127,6 +1429,7 @@
     if (h === "#/ops") return { name: "ops", accountIdx: null, openAdd: false };
     if (h === "#/operations") return { name: "operations", accountIdx: null, openAdd: false };
     if (h === "#/settings") return { name: "settings", accountIdx: null, openAdd: false };
+    if (h === "#/doubao") return { name: "doubao", accountIdx: null, openAdd: false };
     if (h === "#add") return { name: "overview", accountIdx: null, openAdd: true };
     return { name: "overview", accountIdx: null, openAdd: false };
   }
@@ -1137,6 +1440,30 @@
         loading: true,
         overviewSeq: 0,
         overviewAutoPending: false,
+        dbData: null,
+        dbLoadError: "",
+        dbLoading: false,
+        dbRunning: false,
+        dbLiveLoading: false,
+        dbLiveMap: {},
+        dbLogs: null,
+        dbLogLoading: false,
+        dbLogVisible: false,
+        dbLoginVisible: false,
+        dbLoginTab: "qr",
+        dbLabel: "",
+        dbForce: false,
+        dbQr: { state: "", img: "", hint: "", status: "idle", msg: "", expiresAt: 0, loading: false, autoRefresh: 0, inFlight: false, timer: null, tickTimer: null },
+        dbSms: { mobile: "", code: "", sessionId: "", sending: false, verifying: false, countdown: 0, timer: null, msg: "", ok: false, useQr: false },
+        dbCookie: { name: "", cookie: "", saving: false },
+        dbScheduleInput: [],
+        dbScheduleNew: "",
+        dbScheduleSaving: false,
+        dbScheduleDirty: false,
+        dbRenameVisible: false,
+        dbRenameOld: "",
+        dbRenameNew: "",
+        dbRenameSaving: false,
         error: "",
         overview: null,
         nowMs: Date.now(),
@@ -1581,7 +1908,55 @@
         return shown === total ? base + total + " 行" : base + "显示 " + shown + " / 共 " + total + " 行";
       },
       // 页面标题
+      dbOverview() { return (this.overview && this.overview.doubao) || null; },
+      dbCounts() { return (this.dbData && this.dbData.counts) || { total: 0, done: 0, pending: 0, issues: 0, no_task: 0 }; },
+      dbEnabledCount() { return (this.dbAccounts || []).filter((r) => r.enabled !== false).length; },
+      dbExpiredNames() { return (this.dbAccounts || []).filter((r) => r.status === "auth_expired" || r.label === "登录失效").map((r) => r.name); },
+      dbCalendarCells() {
+        const list = (this.dbData && this.dbData.calendar) || [];
+        return list.map((c) => {
+          const ratio = c.total > 0 ? (c.done / c.total) : 0;
+          const hasErr = Object.keys(c.items || {}).some((k) => ["auth_expired", "write_failed", "write_unknown", "no_activity"].includes(c.items[k]));
+          let cls = "cal-lv0";
+          if (c.total === 0 || c.done === 0) cls = hasErr ? "cal-err" : "cal-lv0";
+          else if (ratio >= 1) cls = "cal-lv3";
+          else if (ratio >= 0.5) cls = "cal-lv2";
+          else cls = "cal-lv1";
+          const lines = Object.keys(c.items || {}).filter((k) => c.items[k] && c.items[k] !== "none").map((k) => k + "：" + c.items[k]);
+          return { date: c.date, day: c.date.slice(8), done: c.done, total: c.total, cls: cls, tip: c.date + (lines.length ? "\n" + lines.join("\n") : "\n无签到记录") };
+        });
+      },
+      dbTrendBars() {
+        const list = (this.dbData && this.dbData.trend) || [];
+        const mx = Math.max(1, ...list.map((x) => Number(x.done) || 0));
+        return list.map((x) => ({ date: x.date, full_date: x.full_date, done: x.done || 0, pct: Math.max(3, Math.round((Number(x.done) || 0) / mx * 100)) }));
+      },
+      dbAccounts() { return (this.dbData && this.dbData.accounts) || []; },
+      dbDisplayAccounts() {
+        return this.dbAccounts.map((r) => {
+          const lv = this.dbLiveMap[r.name];
+          if (!lv) return r;
+          const out = Object.assign({}, r, { label: lv.label || r.label, status: lv.state || r.status });
+          if (lv.continuous_days !== undefined) out.continuous_days = lv.continuous_days;
+          if (lv.total_amount !== undefined) out.total_amount = lv.total_amount;
+          if (lv.msg) out.detail = lv.msg;
+          return out;
+        });
+      },
+      dbQrStatusText() {
+        if (this.dbQr.msg) return this.dbQr.msg;
+        const map = { idle: "待生成二维码", pending: "等待扫码…", scanned: "已扫码，请在手机上确认…", expired: "二维码已过期", refused: "已取消扫码", failed: "登录失败", success: "登录成功" };
+        return map[this.dbQr.status] || this.dbQr.status;
+      },
+      dbQrTagType() {
+        const s = this.dbQr.status;
+        if (s === "success") return "success";
+        if (s === "scanned") return "warning";
+        if (s === "expired" || s === "refused" || s === "failed" || s === "error") return "danger";
+        return "primary";
+      },
       pageTitle() {
+        if (this.route.name === "doubao") return "豆包账号与统计";
         if (this.route.name === "account") return this.selectedAccount ? this.dispName(this.selectedAccount) : "账号详情";
         if (this.route.name === "operations") return "操作中心";
         if (this.route.name === "history") return "运行记录";
@@ -1590,12 +1965,13 @@
         return "总览";
       },
       pageSub() {
+        if (this.route.name === "doubao") return "天天领额度 · 多账号排程 · 续期与失效提醒 · 30 天签到日历";
         if (this.route.name === "account") return "账号详情 · 积分趋势 · 套餐 · 签到 · 成长任务";
         if (this.route.name === "operations") return "手动签到、伙伴旅行领积分、抽奖等账号操作";
         if (this.route.name === "history") return "全部运行记录，可按账号、模式与状态筛选";
         if (this.route.name === "ops") return "调度器状态、下次排程与运行日志";
         if (this.route.name === "settings") return "自动刷新频率与主题";
-        return "全部账号与全局运行状态";
+        return "WorkBuddy × 豆包 · 双平台签到进度与全局运行状态";
       },
       refreshLabel() {
         const v = this.settings.interval;
@@ -1650,9 +2026,17 @@
         this.navOpen = false;
         if (val === "ops") this.loadLog(true);
         if (val === "operations") this.fetchActionStatus();
+        if (val === "doubao") this.loadDoubao(true);
+        if (val !== "doubao") this.stopDbQrPolling();
         this.$nextTick(() => this.paintVisibleCharts());
       },
       "route.accountIdx"() { this.$nextTick(() => this.paintVisibleCharts()); },
+      dbLoginVisible(val) {
+        if (!val) {
+          this.stopDbQrPolling();
+          if (this.dbSms.timer) { clearInterval(this.dbSms.timer); this.dbSms.timer = null; }
+        }
+      },
       trendRange() { this.$nextTick(() => this.paintAccountChart()); },
       overview() {
         this.$nextTick(() => this.paintVisibleCharts());
@@ -1676,6 +2060,9 @@
       if (this.clockTimer) clearInterval(this.clockTimer);
       if (this.loginState.timer) clearInterval(this.loginState.timer);
       if (this.actionPollTimer) clearInterval(this.actionPollTimer);
+      if (this.dbQr.timer) clearInterval(this.dbQr.timer);
+      if (this.dbQr.tickTimer) clearInterval(this.dbQr.tickTimer);
+      if (this.dbSms.timer) clearInterval(this.dbSms.timer);
       Object.keys(charts).forEach((k) => { try { charts[k].destroy(); } catch (e) {} delete charts[k]; });
     },
     methods: {
@@ -1703,6 +2090,7 @@
           try { history.replaceState(null, "", "#/overview"); } catch (e) {}
         }
         if (r.name === "ops") this.$nextTick(() => this.loadLog(true));
+        if (r.name === "doubao") this.$nextTick(() => this.loadDoubao(true));
       },
       onHashChange() { this.applyRoute(parseRoute()); },
       onAccountRowClick(row) { this.go("account", row.idx); },
@@ -1710,6 +2098,446 @@
       // ── 设置 ──
       saveSettings() {
         try { localStorage.setItem("wbdash.settings", JSON.stringify(this.settings)); } catch (e) {}
+      },
+      // ── 豆包多账号签到 ──
+      dbTagType(st) {
+        if (st === "claimed" || st === "already") return "success";
+        if (st === "ready" || st === "unchecked" || st === "disabled") return "info";
+        if (st === "no_task") return "warning";
+        if (st === "read_failed" || st === "detail_error") return "warning";
+        return "danger";
+      },
+      dbRowClass(scope) { return (scope.row && scope.row.enabled === false) ? "sub-row" : ""; },
+      cookieAgeText(row) {
+        if (row.cookie_updated_at) return "Cookie 更新 " + String(row.cookie_updated_at).slice(5, 16).replace("T", " ");
+        return row.added_at ? "添加于 " + String(row.added_at).slice(5, 16).replace("T", " ") : "";
+      },
+      addDbTime() {
+        const s = String(this.dbScheduleNew || "").trim();
+        if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(s)) { this.$message.warning("请输入 HH:MM 格式时间（如 09:30）"); return; }
+        const t = s.padStart(5, "0");
+        if (this.dbScheduleInput.includes(t)) { this.$message.info("该时间点已存在"); this.dbScheduleNew = ""; return; }
+        this.dbScheduleInput.push(t);
+        this.dbScheduleInput.sort();
+        this.dbScheduleNew = "";
+        this.dbScheduleDirty = true;
+      },
+      removeDbTime(i) { this.dbScheduleInput.splice(i, 1); this.dbScheduleDirty = true; },
+      resetDbScheduleDefault() { this.dbScheduleInput = ["09:05", "09:35", "11:05", "15:05"]; this.dbScheduleDirty = true; },
+      async saveDbSchedule() {
+        if (this.dbScheduleSaving) return;
+        this.dbScheduleSaving = true;
+        try {
+          const resp = await apiFetch("/api/doubao/schedule", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ times: this.dbScheduleInput }), cache: "no-store"
+          }, 20000);
+          const data = await resp.json();
+          if (!data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+          this.dbScheduleInput = (data.schedule_times || []).slice();
+          this.dbScheduleDirty = false;
+          this.$message.success(data.message || "排程已保存");
+          await this.loadDoubao(true);
+        } catch (err) {
+          this.$message.warning((err && err.message) || "保存排程失败");
+        } finally {
+          this.dbScheduleSaving = false;
+        }
+      },
+      async toggleDbAccount(row, val) {
+        try {
+          const resp = await apiFetch("/api/doubao/toggle", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: row.name, enabled: !!val }), cache: "no-store"
+          }, 20000);
+          const data = await resp.json();
+          if (!data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+          this.$message.success(data.message || "已更新");
+          await this.loadDoubao(true);
+        } catch (err) {
+          this.$message.warning((err && err.message) || "切换失败");
+          await this.loadDoubao(true);
+        }
+      },
+      onDbAction(cmd, row) {
+        if (cmd === "rename") {
+          this.dbRenameOld = row.name;
+          this.dbRenameNew = row.name;
+          this.dbRenameVisible = true;
+        } else if (cmd === "relogin") {
+          this.openDbLogin(row.name);
+          this.$message.info("重登成功后将自动更新原账号「" + row.name + "」的 Cookie，保留备注名与配置");
+        } else if (cmd === "delete") {
+          this.askDeleteDb(row);
+        }
+      },
+      async submitDbRename() {
+        const nn = String(this.dbRenameNew || "").trim();
+        if (!nn) { this.$message.warning("备注名不能为空"); return; }
+        if (this.dbRenameSaving) return;
+        this.dbRenameSaving = true;
+        try {
+          const resp = await apiFetch("/api/doubao/rename", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ old_name: this.dbRenameOld, new_name: nn }), cache: "no-store"
+          }, 20000);
+          const data = await resp.json();
+          if (!data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+          this.dbRenameVisible = false;
+          this.$message.success(data.message || "已改名");
+          this.dbLiveMap = {};
+          await this.loadDoubao(true);
+        } catch (err) {
+          this.$message.warning((err && err.message) || "改名失败");
+        } finally {
+          this.dbRenameSaving = false;
+        }
+      },
+      async loadDoubao(silent) {
+        if (this.dbLoading && !silent) return;
+        this.dbLoading = true;
+        try {
+          const resp = await apiFetch("/api/doubao/overview", { cache: "no-store" }, 20000);
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || data.ok === false) {
+            this.dbData = data || null;
+            this.dbLoadError = (data && data.error) || ("HTTP " + resp.status);
+          } else {
+            this.dbData = data;
+            this.dbLoadError = "";
+            if (!this.dbScheduleDirty && Array.isArray(data.schedule_times)) {
+              this.dbScheduleInput = data.schedule_times.slice();
+            }
+          }
+        } catch (err) {
+          this.dbLoadError = (err && err.message) ? err.message : String(err);
+        } finally {
+          this.dbLoading = false;
+        }
+      },
+      async toggleDbLogs() {
+        this.dbLogVisible = !this.dbLogVisible;
+        if (!this.dbLogVisible) return;
+        this.dbLogLoading = true;
+        try {
+          const resp = await apiFetch("/api/doubao/logs?lines=100", { cache: "no-store" }, 15000);
+          const data = await resp.json();
+          this.dbLogs = (data && data.logs) || {};
+        } catch (err) {
+          this.dbLogs = { "加载失败": [(err && err.message) || String(err)] };
+        } finally {
+          this.dbLogLoading = false;
+        }
+      },
+      async runDbCheckin(name) {
+        if (this.dbRunning) return;
+        try {
+          const tip = name
+            ? ("对账号「" + name + "」执行一次签到？未签才会领取，已签自动跳过。")
+            : "对全部已启用的豆包账号执行签到？已签与今日已终态处理的账号会自动跳过，每个账号每天最多一次领取请求。";
+          await this.$confirm(tip, name ? "单账号签到确认" : "豆包一键签到", { confirmButtonText: "开始签到", cancelButtonText: "取消", type: "info" });
+        } catch (e) { return; }
+        this.dbRunning = true;
+        try {
+          const body = name ? { name } : {};
+          const resp = await apiFetch("/api/doubao/run", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), cache: "no-store"
+          }, 310000);
+          const data = await resp.json();
+          const msg = data.out || data.error || data.message || "已完成";
+          this.$alert(msg, name ? ("签到结果 · " + name) : "豆包签到结果", {
+            confirmButtonText: "知道了",
+            type: (data.ok || data.code === 0) ? "success" : "warning"
+          }).catch(() => {});
+          await this.loadDoubao(true);
+        } catch (err) {
+          this.$message.warning((err && err.name === "AbortError") ? "签到请求超时，请稍后点「刷新列表」查看账本" : ((err && err.message) || "签到请求失败"));
+          this.loadDoubao(true);
+        } finally {
+          this.dbRunning = false;
+        }
+      },
+      async runDbLiveCheck(name) {
+        if (this.dbLiveLoading) return;
+        this.dbLiveLoading = true;
+        try {
+          const body = name ? { name } : {};
+          const resp = await apiFetch("/api/doubao/check", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), cache: "no-store"
+          }, 90000);
+          const data = await resp.json();
+          if (!data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+          const m = Object.assign({}, this.dbLiveMap);
+          (data.live || []).forEach((it) => { m[it.name] = it; });
+          this.dbLiveMap = m;
+          this.$message.success("只读状态已更新（未执行领取）");
+        } catch (err) {
+          this.$message.warning((err && err.message) ? err.message : "只读查询失败");
+        } finally {
+          this.dbLiveLoading = false;
+        }
+      },
+      async askDeleteDb(row) {
+        if (!row || !row.name) return;
+        try {
+          await this.$confirm("删除豆包账号「" + row.name + "」的本地登录凭据？历史账本保留，删除后需重新登录才能签到。", "删除豆包账号", {
+            confirmButtonText: "确认删除", cancelButtonText: "取消", type: "warning"
+          });
+        } catch (e) { return; }
+        try {
+          const resp = await apiFetch("/api/doubao/accounts/delete", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: row.name }), cache: "no-store"
+          }, 20000);
+          const data = await resp.json();
+          if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+          this.$message.success(data.message || "已删除");
+          this.loadDoubao(true);
+          this.loadOverview(true);
+        } catch (err) {
+          this.$message.warning((err && err.message) || "删除失败");
+        }
+      },
+      openDbLogin(reloginName) {
+        this.stopDbQrPolling();
+        this.dbLabel = (typeof reloginName === "string" && reloginName) ? reloginName : "";
+        this.dbForce = false;
+        this.dbLoginTab = "qr";
+        this.dbQr = { state: "", img: "", hint: "", status: "idle", msg: "", expiresAt: 0, loading: false, autoRefresh: 0, inFlight: false, timer: null, tickTimer: null };
+        this.dbSms = Object.assign({}, this.dbSms, { code: "", sessionId: "", msg: "", ok: false, useQr: false, verifying: false });
+        this.dbCookie = { name: "", cookie: "", saving: false };
+        this.dbLoginVisible = true;
+        this.$nextTick(() => this.startDbQr());
+      },
+      onDbTabChange(tab) {
+        const name = (tab && tab.props) ? tab.props.name : String(tab || "");
+        if (name !== "qr") {
+          this.stopDbQrPolling();
+        } else if (!this.dbQr.img) {
+          this.startDbQr();
+        } else if (this.dbQr.status === "pending" || this.dbQr.status === "scanned") {
+          this.startDbQrTimers();
+        }
+      },
+      switchDbTabToQr() {
+        this.dbLoginTab = "qr";
+        if (!this.dbQr.img) this.startDbQr();
+        else this.startDbQrTimers();
+      },
+      stopDbQrPolling() {
+        if (this.dbQr.timer) { clearInterval(this.dbQr.timer); this.dbQr.timer = null; }
+        if (this.dbQr.tickTimer) { clearInterval(this.dbQr.tickTimer); this.dbQr.tickTimer = null; }
+      },
+      startDbQrTimers() {
+        this.stopDbQrPolling();
+        this.dbQr.timer = setInterval(() => this.pollDbQr(), 2000);
+        this.dbQr.tickTimer = setInterval(() => {
+          if (!this.dbLoginVisible || !this.dbQr.expiresAt) return;
+          if (Date.now() > this.dbQr.expiresAt && this.dbQr.status === "pending" && !this.dbQr.inFlight) {
+            if (this.dbQr.autoRefresh < 4) {
+              this.dbQr.autoRefresh += 1;
+              this.refreshDbQr(true);
+            } else {
+              this.dbQr.status = "expired";
+              this.dbQr.msg = "二维码已过期，请点击「刷新二维码」";
+              this.stopDbQrPolling();
+            }
+          }
+        }, 1000);
+        this.pollDbQr();
+      },
+      async startDbQr() {
+        this.stopDbQrPolling();
+        this.dbQr.loading = true;
+        this.dbQr.msg = "";
+        try {
+          const resp = await apiFetch("/api/doubao/login/qr/start", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ label: this.dbLabel, force: this.dbForce }), cache: "no-store"
+          }, 30000);
+          const data = await resp.json();
+          if (!resp.ok || !data.ok || !data.qr) throw new Error(data.error || ("HTTP " + resp.status));
+          this.dbQr.state = data.state;
+          this.dbQr.img = data.qr;
+          this.dbQr.hint = data.hint || "请按官方提示扫码确认登录";
+          this.dbQr.status = "pending";
+          this.dbQr.expiresAt = Date.now() + (Number(data.expires_in) || 60) * 1000;
+          this.dbQr.autoRefresh = 0;
+          this.startDbQrTimers();
+        } catch (err) {
+          this.dbQr.status = "error";
+          this.dbQr.msg = (err && err.name === "AbortError") ? "获取二维码超时，请点下方按钮重试" : ((err && err.message) || "获取二维码失败");
+          this.dbQr.img = "";
+        } finally {
+          this.dbQr.loading = false;
+        }
+      },
+      async refreshDbQr(auto) {
+        this.stopDbQrPolling();
+        if (!this.dbQr.state) { await this.startDbQr(); return; }
+        this.dbQr.loading = true;
+        try {
+          const resp = await apiFetch("/api/doubao/login/qr/refresh", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ state: this.dbQr.state }), cache: "no-store"
+          }, 30000);
+          const data = await resp.json();
+          if (!resp.ok || !data.ok || !data.qr) {
+            await this.startDbQr();
+            return;
+          }
+          this.dbQr.img = data.qr;
+          this.dbQr.hint = data.hint || this.dbQr.hint;
+          this.dbQr.status = "pending";
+          this.dbQr.msg = "";
+          this.dbQr.expiresAt = Date.now() + (Number(data.expires_in) || 60) * 1000;
+          if (!auto) this.dbQr.autoRefresh = 0;
+          this.startDbQrTimers();
+        } catch (err) {
+          this.dbQr.msg = "刷新二维码失败，请点击重试";
+          this.startDbQrTimers();
+        } finally {
+          this.dbQr.loading = false;
+        }
+      },
+      async pollDbQr() {
+        const st = this.dbQr;
+        if (!this.dbLoginVisible || !st.state || st.inFlight) return;
+        st.inFlight = true;
+        try {
+          const resp = await apiFetch("/api/doubao/login/qr/poll", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ state: st.state }), cache: "no-store"
+          }, 30000);
+          const data = await resp.json().catch(() => ({}));
+          if (!this.dbLoginVisible) { st.inFlight = false; return; }
+          if (data.ok && (data.status === "pending" || data.status === "scanned")) {
+            st.status = data.status;
+            st.msg = data.message || "";
+            if (data.qr) st.img = data.qr;
+            if (data.hint) st.hint = data.hint;
+            if (data.auto_refreshed || (data.qr && data.expires_in)) {
+              st.expiresAt = Date.now() + (Number(data.expires_in) || 60) * 1000;
+            }
+            if (!st.timer) st.timer = setInterval(() => this.pollDbQr(), 2000);
+          } else if (data.status === "expired" || data.status === "refused") {
+            st.status = data.status;
+            st.msg = data.message || "二维码已失效，请刷新";
+            this.stopDbQrPolling();
+          } else if (data.ok && data.status === "success") {
+            this.stopDbQrPolling();
+            st.status = "success";
+            this.dbLoginVisible = false;
+            this.$message.success(data.message || "豆包账号已添加");
+            this.loadDoubao(true);
+            this.loadOverview(true);
+          } else {
+            st.status = data.status || "failed";
+            st.msg = data.error || data.message || "登录失败，请重试";
+            if (resp.status === 404 || resp.status === 400 || data.status === "failed") {
+              this.stopDbQrPolling();
+            }
+          }
+        } catch (err) {
+          // 网络波动不断开轮询
+        } finally {
+          st.inFlight = false;
+        }
+      },
+      async sendDbSms() {
+        const mobile = String(this.dbSms.mobile || "").trim();
+        if (!/^1[3-9]\d{9}$/.test(mobile)) {
+          this.dbSms.ok = false; this.dbSms.useQr = false;
+          this.dbSms.msg = "请输入正确的 11 位大陆手机号";
+          return;
+        }
+        if (this.dbSms.sending || this.dbSms.countdown > 0) return;
+        this.dbSms.sending = true;
+        this.dbSms.msg = "";
+        try {
+          const resp = await apiFetch("/api/doubao/login/sms/send", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ mobile, label: this.dbLabel, force: this.dbForce }), cache: "no-store"
+          }, 30000);
+          const data = await resp.json();
+          if (data.ok && data.session_id) {
+            this.dbSms.sessionId = data.session_id;
+            this.dbSms.ok = true;
+            this.dbSms.msg = data.message || "验证码已发送";
+            this.dbSms.useQr = false;
+            this.startDbSmsCountdown(Number(data.retry_after) || 60);
+          } else {
+            this.dbSms.ok = false;
+            this.dbSms.msg = data.error || "发送失败";
+            this.dbSms.useQr = !!data.use_qr_hint;
+            if (Number(data.retry_after) > 0) this.startDbSmsCountdown(Number(data.retry_after));
+          }
+        } catch (err) {
+          this.dbSms.ok = false;
+          this.dbSms.msg = (err && err.message) || "发送请求失败";
+        } finally {
+          this.dbSms.sending = false;
+        }
+      },
+      startDbSmsCountdown(sec) {
+        if (this.dbSms.timer) clearInterval(this.dbSms.timer);
+        const until = Date.now() + sec * 1000;
+        this.dbSms.countdown = sec;
+        this.dbSms.timer = setInterval(() => {
+          const left = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+          this.dbSms.countdown = left;
+          if (left <= 0 && this.dbSms.timer) { clearInterval(this.dbSms.timer); this.dbSms.timer = null; }
+        }, 500);
+      },
+      async verifyDbSms() {
+        if (!this.dbSms.sessionId) { this.dbSms.ok = false; this.dbSms.msg = "请先点击「获取验证码」"; return; }
+        const code = String(this.dbSms.code || "").trim();
+        if (!/^\d{4,8}$/.test(code)) { this.dbSms.ok = false; this.dbSms.msg = "请输入短信中的数字验证码"; return; }
+        if (this.dbSms.verifying) return;
+        this.dbSms.verifying = true;
+        try {
+          const resp = await apiFetch("/api/doubao/login/sms/verify", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ session_id: this.dbSms.sessionId, code }), cache: "no-store"
+          }, 45000);
+          const data = await resp.json();
+          if (data.ok) {
+            if (this.dbSms.timer) { clearInterval(this.dbSms.timer); this.dbSms.timer = null; }
+            this.dbLoginVisible = false;
+            this.$message.success(data.message || "豆包账号已添加");
+            this.loadDoubao(true);
+            this.loadOverview(true);
+          } else {
+            this.dbSms.ok = false;
+            this.dbSms.msg = data.error || "登录未通过，请检查验证码";
+          }
+        } catch (err) {
+          this.dbSms.ok = false;
+          this.dbSms.msg = (err && err.message) || "登录请求失败";
+        } finally {
+          this.dbSms.verifying = false;
+        }
+      },
+      async importDbCookie() {
+        const name = String(this.dbCookie.name || "").trim();
+        const cookie = String(this.dbCookie.cookie || "").trim();
+        if (!name || !cookie) { this.$message.warning("请填写备注名并粘贴 Cookie"); return; }
+        this.dbCookie.saving = true;
+        try {
+          const resp = await apiFetch("/api/doubao/accounts", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name, cookie, force: this.dbForce }), cache: "no-store"
+          }, 45000);
+          const data = await resp.json();
+          if (!resp.ok || !data.ok) throw new Error(data.error || data.out || ("HTTP " + resp.status));
+          this.dbLoginVisible = false;
+          this.$message.success(data.message || "已添加");
+          this.loadDoubao(true);
+          this.loadOverview(true);
+        } catch (err) {
+          this.$message.warning((err && err.message) || "导入失败");
+        } finally {
+          this.dbCookie.saving = false;
+        }
       },
       saveToken() {
         this.saveSettings();
@@ -1733,6 +2561,7 @@
           this.refreshTimer = setInterval(() => {
             this.loadOverview(true);
             if (this.route.name === "ops") this.loadLog(true);
+            if (this.route.name === "doubao") this.loadDoubao(true);
           }, this.settings.interval * 1000);
         }
       },

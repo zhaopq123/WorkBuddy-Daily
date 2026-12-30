@@ -272,7 +272,7 @@ class DashboardHttpE2ETests(unittest.TestCase):
         with mock.patch.object(ds, "DASH_TOKEN", ""), \
              mock.patch.object(ds, "start_action", return_value=(200, {"ok": True})) as sa, \
              mock.patch.object(ds, "delete_account", return_value=(200, {"ok": True})) as da, \
-             mock.patch.object(ds, "build_overview", return_value={"meta": {"version": "1.4.0"}}):
+             mock.patch.object(ds, "build_overview", return_value={"meta": {"version": "mock-v"}}):
             # 1. 跨站 Origin 写请求 -> 403，业务函数不被调用
             code, _, raw = self.req("POST", "/api/actions",
                                     headers={"Origin": "http://evil.example", "Content-Type": "application/json"},
@@ -325,12 +325,13 @@ class DashboardHttpE2ETests(unittest.TestCase):
 
         # 6. 设置 DASH_TOKEN 后启用访问令牌校验
         with mock.patch.object(ds, "DASH_TOKEN", "tok-secret-123"), \
-             mock.patch.object(ds, "start_action", return_value=(200, {"ok": True})):
+             mock.patch.object(ds, "start_action", return_value=(200, {"ok": True})), \
+             mock.patch.object(ds, "build_overview", return_value={"meta": {"version": "mock-v"}}):
             self.assertEqual(401, self.req("GET", "/api/overview")[0])
             self.assertEqual(401, self.req("GET", "/api/overview", headers={"X-WBDash-Token": "bad"})[0])
             code, _, raw = self.req("GET", "/api/overview", headers={"X-WBDash-Token": "tok-secret-123"})
             self.assertEqual(200, code)
-            self.assertEqual("1.4.0", json.loads(raw.decode("utf-8"))["meta"]["version"])
+            self.assertEqual("mock-v", json.loads(raw.decode("utf-8"))["meta"]["version"])
             # /healthz 与静态页面保持开放供探活和登录设置页使用
             self.assertEqual(200, self.req("GET", "/healthz")[0])
             self.assertEqual(401, self.req("POST", "/api/query", body="{}")[0])

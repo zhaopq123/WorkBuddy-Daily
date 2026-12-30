@@ -1,4 +1,4 @@
-name: 🌱 WorkBuddy Daily
+name: 🌱 AI 签到台 · WorkBuddy 云端手动任务
 
 on:
   # 默认不启用云端定时（2026-12-30）：日常调度已由 vivo 本地 runit 服务 wbdaily（scheduler.py）承担。

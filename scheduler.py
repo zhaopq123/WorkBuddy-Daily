@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""WorkBuddy Daily 轻量调度器（替代 crond）。
+"""AI 签到台 轻量统一调度器（替代 crond，负责 WorkBuddy 与豆包排程）。
 
 为什么不用 crond：Termux 的 cronie 1.7.2 靠 /etc/passwd 解析 spool 用户名，
 Android 上 /etc/passwd 为空，查不到用户会静默跳过所有任务（2026-12-03 实测），
@@ -13,6 +13,7 @@ crontab 中旧的 WorkBuddy 三行已于 2026-12-30 全部注释停用（crond �
   23:30           夜猫子窗口全流程（run.sh）
   07:10-12:50     每 10 分钟 --sign-retry-only（跳过 07:00 / 12:00，避免与全流程并发）
   每小时 :05 / :25 / :45  --buddy-tick（Buddy 轻量巡检：领旅行礼物 / 开盲盒 / 重新派出）
+  09:05 / 09:35 / 11:05 / 15:05  豆包多账号签到（独立 doubao_bridge.py 子进程 + 跨进程锁；原豆包 doubaosched 已停用）
 日志：
   logs/cron.log       任务输出（与原 crontab 的 >> logs/cron.log 同路径）
   logs/scheduler.log  调度器自身日志（触发 / 跳过 / 轮转 / 异常）
@@ -46,7 +47,7 @@ ROTATE_INTERVAL_SECONDS = 3600
 # 连续在 23:30 / 07:00 杀掉跑到账号3的全流程）。
 # 2026-12-16 曾出现全流程卡死在网络读（线程阻塞 unix_stream_read_generic），
 # 而 launch() 会因「全流程仍在运行」永久跳过后续补签，故这里仍需兜底上限。
-MAX_RUNTIME = {"full": 45 * 60, "retry": 5 * 60, "buddy": 3 * 60}
+MAX_RUNTIME = {"full": 45 * 60, "retry": 5 * 60, "buddy": 3 * 60, "doubao": 10 * 60}
 # 到点任务若因并发保护（手动查询/操作刚好在跑）启动失败，在此宽限期内继续重试；
 # 超过宽限期仍无法启动才放弃，避免整点全流程被一次手动查询撞掉。
 LAUNCH_GRACE_SECONDS = 5 * 60
@@ -84,17 +85,36 @@ def should_merge_into_full(kind, full_running):
     return bool(full_running) and kind in ("retry", "buddy")
 
 
+def doubao_times():
+    """豆包定时时点（与 doubao_bridge.doubao_slots 同源，失败回退 09:05/09:35/11:05/15:05）。"""
+    try:
+        import doubao_bridge
+        return tuple((int(h), int(m)) for h, m in doubao_bridge.doubao_slots())
+    except Exception:
+        return ((9, 5), (9, 35), (11, 5), (15, 5))
+
+
+DOUBAO_TIMES = doubao_times()
+
+
 def jobs_at(now):
-    """返回 now 这一分钟应触发的任务：[(kind, label, args)]。纯函数，便于测试。"""
+    """返回 now 这一分钟应触发的任务：[(kind, label, args)]。纯函数，便于测试。
+
+    顺序保持 full / retry / buddy 在前，doubao 追加在后，兼容既有测试与排程展示。
+    """
     hm = (now.hour, now.minute)
+    jobs = []
     if hm in FULL_TIMES:
         label = "夜猫子全流程" if hm == (23, 30) else "全流程签到"
-        return [("full", label, [])]
-    if hm in RETRY_TIMES:
-        return [("retry", "签到补签", ["--sign-retry-only"])]
-    if now.minute in BUDDY_MINUTES:
-        return [("buddy", "Buddy 巡检", ["--buddy-tick"])]
-    return []
+        jobs.append(("full", label, []))
+    elif hm in RETRY_TIMES:
+        jobs.append(("retry", "签到补签", ["--sign-retry-only"]))
+    elif now.minute in BUDDY_MINUTES:
+        jobs.append(("buddy", "Buddy 巡检", ["--buddy-tick"]))
+    db_times = doubao_times()
+    if hm in db_times and hm not in FULL_TIMES and hm not in RETRY_TIMES:
+        jobs.append(("doubao", "豆包签到", ["--doubao-run"]))
+    return jobs
 
 
 def upcoming_runs(now=None, limit=6):
@@ -124,6 +144,10 @@ def upcoming_runs(now=None, limit=6):
                     at += timedelta(days=1)
                 buddy_cands.append(at)
         items.append((min(buddy_cands), "buddy", "Buddy 巡检"))
+    db_times = doubao_times()
+    if db_times:
+        next_doubao = min(next_at(hm) for hm in db_times)
+        items.append((next_doubao, "doubao", "豆包签到"))
     items.sort(key=lambda item: item[0])
     return [{"time": at.strftime("%Y-%m-%d %H:%M"), "kind": kind, "label": label}
             for at, kind, label in items[:limit]]
@@ -209,15 +233,18 @@ def launch(kind, label, args, running, quiet=False):
             if not quiet:
                 _log("SKIP %s: 全流程正在运行 pid=%s" % (label, full.pid))
             return False
-    if external_task_running():
+    # 豆包子进程走 doubao_bridge.py 独立运行，不占 WB token 池；用跨进程锁与手动豆包任务互斥
+    if kind != "doubao" and external_task_running():
         if not quiet:
             _log("SKIP %s: 检测到其它 workbuddy_daily.py 正在运行" % label)
         return False
+    cmd = ([sys.executable, os.path.join(BASE, "doubao_bridge.py"), "--run-scheduled"]
+           if kind == "doubao" else [RUN_SH] + list(args))
     try:
         os.makedirs(LOG_DIR, exist_ok=True)
         with open(TASK_LOG, "a", encoding="utf-8") as out:
             proc = subprocess.Popen(
-                [RUN_SH] + list(args),
+                cmd,
                 cwd=BASE,
                 stdin=subprocess.DEVNULL,
                 stdout=out,

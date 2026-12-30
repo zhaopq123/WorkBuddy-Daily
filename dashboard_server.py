@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""WorkBuddy 签到看板 Web 服务（Termux / 纯标准库）
+"""AI 签到台 Web 服务（WorkBuddy × 豆包 多平台签到控制台，Termux / 纯标准库）
 
 数据源：
   state/dashboard_history.jsonl   workbuddy_daily.py 每轮追加的脱敏摘要
@@ -17,6 +17,7 @@
   POST /api/actions            执行账号操作（手动签到 / 伙伴旅行 / 抽奖 / 续期等）
   GET  /api/action-status      查询当前或最近一次操作的执行状态与输出
   DELETE /api/accounts/<idx>   删除本地账号凭据（支持 ?name= 校验防旧页面错位误删）
+  GET/POST /api/doubao/*       豆包多账号签到整合（豆包概览/签到/只读查询/扫码登录/手机号登录/Cookie导入/删除）
 
 写接口默认拦截跨站来源（CSRF）；可通过环境变量 WBDASH_TOKEN 开启访问令牌鉴权（X-WBDash-Token）。
 仅监听局域网使用；任何响应与日志都不返回 token。
@@ -41,6 +42,26 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+
+try:
+    import doubao_bridge
+except Exception:
+    doubao_bridge = None
+
+_DOUBAO_POST_ROUTES = {
+    "/api/doubao/run": "run_checkin",
+    "/api/doubao/check": "live_check",
+    "/api/doubao/accounts": "cookie_import",
+    "/api/doubao/accounts/delete": "delete_account",
+    "/api/doubao/rename": "rename_account",
+    "/api/doubao/toggle": "toggle_account",
+    "/api/doubao/schedule": "save_schedule",
+    "/api/doubao/login/qr/start": "qr_start",
+    "/api/doubao/login/qr/poll": "qr_poll",
+    "/api/doubao/login/qr/refresh": "qr_refresh",
+    "/api/doubao/login/sms/send": "sms_send",
+    "/api/doubao/login/sms/verify": "sms_verify",
+}
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.environ.get("WORKBUDDY_STATE_DIR", "").strip() or os.path.join(BASE_DIR, "state")
@@ -725,7 +746,7 @@ def _probe_token_alive(at):
         req = urllib.request.Request(
             TOKEN_PROBE_URL,
             headers={"Authorization": "Bearer " + at, "Accept": "application/json",
-                     "User-Agent": "WorkBuddy-Daily-Dashboard"},
+                     "User-Agent": "ai-checkin-dashboard"},
         )
         ctx = ssl._create_unverified_context()
         with urllib.request.urlopen(req, timeout=TOKEN_PROBE_TIMEOUT, context=ctx) as resp:
@@ -1031,6 +1052,16 @@ def scheduler_status():
             "schedule": schedule, "limits": limits}
 
 
+def _doubao_summary_safe():
+    """总览页的豆包只读摘要：任何异常都降级返回 available=False，不影响主看板。"""
+    if doubao_bridge is None:
+        return {"available": False, "reason": "doubao_bridge not loaded"}
+    try:
+        return doubao_bridge.build_summary()
+    except Exception as exc:
+        return {"available": False, "reason": str(exc)[:80]}
+
+
 def build_overview():
     history = _enrich_history(load_history())
     files = list_log_files()
@@ -1051,7 +1082,8 @@ def build_overview():
         "scheduler": scheduler_status(),
         "busy": _workbuddy_busy(),
         "token_health": token_health(),
-        "meta": {"host": HOST, "port": PORT, "version": "1.4.0", "token_auth": bool(DASH_TOKEN)},
+        "doubao": _doubao_summary_safe(),
+        "meta": {"host": HOST, "port": PORT, "version": "2.0.0", "token_auth": bool(DASH_TOKEN)},
     }
 
 
@@ -1075,7 +1107,7 @@ def _gzip_cached(path, body):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "WBDash/1.4"
+    server_version = "WBDash/1.5"
     disable_nagle_algorithm = True
     timeout = 30  # 单连接 socket 读写超时，防慢速客户端长期占用线程
 
@@ -1220,6 +1252,17 @@ class Handler(BaseHTTPRequestHandler):
             if body is None:
                 return
             code, result = start_action(body.get("action"), body.get("idx"), expected_name=body.get("name"))
+        elif path.startswith("/api/doubao/"):
+            fn_name = _DOUBAO_POST_ROUTES.get(path)
+            if doubao_bridge is None:
+                code, result = 503, {"ok": False, "error": "豆包桥接模块未加载"}
+            elif not fn_name:
+                code, result = 404, {"ok": False, "error": "not found"}
+            else:
+                body = self._json_body_or_reply()
+                if body is None:
+                    return
+                code, result = getattr(doubao_bridge, fn_name)(body)
         else:
             self._json({"ok": False, "error": "not found"}, 404)
             return
@@ -1284,6 +1327,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/action-status":
             self._json(action_status())
+            return
+        if path == "/api/doubao/overview":
+            if doubao_bridge is None:
+                self._json({"ok": False, "available": False, "error": "豆包桥接模块未加载"}, 503)
+            else:
+                self._json(doubao_bridge.build_overview())
+            return
+        if path == "/api/doubao/logs":
+            query = parse_qs(parsed.query)
+            try:
+                lines = int((query.get("lines") or [80])[0])
+            except ValueError:
+                lines = 80
+            if doubao_bridge is None:
+                self._json({"ok": False, "error": "豆包桥接模块未加载"}, 503)
+            else:
+                self._json(doubao_bridge.read_logs(lines))
             return
         if path == "/healthz":
             self._json({"ok": True, "ts": datetime.now(TZ).isoformat(timespec="seconds")})

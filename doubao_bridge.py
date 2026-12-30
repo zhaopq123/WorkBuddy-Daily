@@ -1,0 +1,1525 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""豆包多账号签到与登录桥（供 WorkBuddy 看板 :8091 调用）。
+
+设计原则：
+1. 不修改豆包子系统（Doubao-Checkin）代码，直接复用它的 config.json、每日账本
+   （data/ledger/<date>.json）以及 `doubao_checkin.py run` CLI 子进程做签到。
+   每日账本保证「写请求每个账号每天最多一次，写失败当天不重试」。
+2. 定时签到继续由豆包自己的 `doubaosched`（runit）承担，本桥不新增任何定时排程，避免双跑。
+3. 懒加载豆包核心库：未安装豆包子系统或路径不可用时优雅降级（available=False），
+   不影响 WorkBuddy 主看板运行，也不影响 GitHub CI 无豆包环境跑测试。
+4. 安全：
+   - 上游 passport Cookie / token 只保存在服务端内存会话与 0600 配置文件中，绝不返回给前端；
+   - 扫码回跳 redirect_url 只允许 https 且属于 doubao.com 域（防 SSRF）；
+   - 短信发送严格校验 11 位手机号 + 同手机号 60 秒服务端限发 + 同号并发在途锁；
+     只发单次请求绝不自动重试；遇滑块/二次校验如实提示改用扫码登录。
+5. 手机号验证码编码与豆包官方 `WebInterface`（passport SDK `r3z`）完全一致：
+   UTF-8 每字节 ^5 后转十六进制字符串，配合 mix_mode=1、fixed_mix_mode=1。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import http.cookiejar
+import importlib.util
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+TZ8 = timezone(timedelta(hours=8))
+UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+PASSPORT_ORIGIN = "https://www.doubao.com"
+QR_NEXT = "https://www.doubao.com"
+QR_SESSION_TTL = 600          # 扫码会话整体最长保留秒数（二维码本身 TTL 由上游给，一般 60s）
+SMS_SESSION_TTL = 600         # 短信发码会话有效期（秒）
+SMS_SEND_INTERVAL = 60        # 同一手机号最小发送间隔（秒）
+SMS_TYPE_DEFAULT = 24         # 官方 WebInterface.sendCode 在 registerOnly=false 时的默认 type
+
+STATUS_LABELS = {
+    "unchecked": "今日未处理",
+    "ready": "今日未签",
+    "read_failed": "查询失败",
+    "claimed": "已领取",
+    "already": "今日已签",
+    "no_task": "无签到任务",
+    "auth_expired": "登录失效",
+    "no_activity": "无可领活动(710010702)",
+    "write_failed": "领取失败(不重试)",
+    "write_unknown": "领取结果未知(不重试)",
+    "detail_error": "面板异常(可重试)",
+}
+OK_STATES = ("claimed", "already")
+
+MAX_BODY = 64 * 1024
+DOUBAO_SLOTS_DEFAULT = ((9, 5), (9, 35), (11, 5), (15, 5))
+_RUN_LOCK = threading.Lock()
+_STATE_LOCK = threading.RLock()
+_DC_CACHE = {}
+
+_QR_SESSIONS = {}
+_QR_ACTIVE = set()
+_SMS_SESSIONS = {}
+_SMS_LAST_SENT = {}
+_SMS_INFLIGHT = set()
+
+JWT_RE = re.compile(r"eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}")
+BEARER_RE = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{8,}")
+SECRET_RE = re.compile(r"(?i)((?:sessionid(?:_ss)?|sid_tt|sid_guard|passport_csrf_token|token|cookie)\s*[=:]\s*)[^\s;,\"]+")
+
+
+# --------------------------------------------------------------------------
+# 基础工具
+# --------------------------------------------------------------------------
+
+def _now_ts() -> float:
+    return time.time()
+
+
+def beijing_now() -> datetime:
+    return datetime.now(TZ8)
+
+
+def project_root() -> Path:
+    return Path(__file__).resolve().parent
+
+
+def doubao_home() -> Path:
+    """豆包状态目录：生产默认项目内 state/doubao（自包含、已被 .gitignore 忽略）；
+    测试可通过 DOUBAO_CHECKIN_HOME 指定临时目录（其内若有 doubao_checkin.py 则优先加载用于隔离测试）。"""
+    env = os.environ.get("DOUBAO_CHECKIN_HOME", "").strip()
+    return Path(env) if env else (project_root() / "state" / "doubao")
+
+
+def doubao_script() -> Path:
+    # 显式指定 DOUBAO_CHECKIN_HOME（测试隔离）时严格使用该目录下的 doubao_checkin.py
+    if os.environ.get("DOUBAO_CHECKIN_HOME", "").strip():
+        return doubao_home() / "doubao_checkin.py"
+    # 生产默认使用项目内置自包含模块 doubao_core.py
+    return project_root() / "doubao_core.py"
+
+
+def load_dc():
+    """懒加载 doubao_checkin.py；找不到或加载失败返回 None（不抛异常）。"""
+    script = doubao_script()
+    try:
+        key = str(script.resolve())
+    except OSError:
+        key = str(script)
+    with _STATE_LOCK:
+        cached = _DC_CACHE.get(key)
+        if cached is not None and os.path.isfile(key):
+            return cached
+        if not os.path.isfile(key):
+            return None
+        try:
+            spec = importlib.util.spec_from_file_location("_doubao_checkin_bridge", key)
+            if spec is None or spec.loader is None:
+                return None
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            # 内置 doubao_core.py：显式把状态目录绑定到 doubao_home()（生产即项目 state/doubao）
+            if hasattr(mod, "set_home_dir"):
+                try:
+                    mod.set_home_dir(doubao_home())
+                except Exception:
+                    pass
+            _DC_CACHE[key] = mod
+            return mod
+        except Exception:
+            return None
+
+
+def reset_dc_cache() -> None:
+    """测试用：清空懒加载缓存。"""
+    with _STATE_LOCK:
+        _DC_CACHE.clear()
+
+
+def xor5_hex(value) -> str:
+    """官方 passport `mix_mode` 编码：UTF-8 每字节 ^5 后转小写十六进制（不补零）。"""
+    out = []
+    for b in str(value).encode("utf-8"):
+        out.append(format(b ^ 5, "x"))
+    return "".join(out)
+
+
+def build_send_code_data(mobile: str, sms_type: int = SMS_TYPE_DEFAULT) -> dict:
+    """官方 WebInterface.sendCode 的 encryptParams({mobile, type}, ['mobile', 'type']) + is6Digits=1。"""
+    return {
+        "mix_mode": 1,
+        "mobile": xor5_hex(mobile),
+        "type": xor5_hex(str(int(sms_type))),
+        "is6Digits": 1,
+        "fixed_mix_mode": 1,
+    }
+
+
+def build_sms_login_data(mobile: str, code: str) -> dict:
+    """官方 WebInterface.smsLogin 的 encryptParams({mobile, code, login_only:false}, ['mobile','code'])。"""
+    return {
+        "mix_mode": 1,
+        "mobile": xor5_hex(mobile),
+        "code": xor5_hex(str(code).strip()),
+        "login_only": "false",
+        "fixed_mix_mode": 1,
+    }
+
+
+def valid_mobile(mobile) -> bool:
+    return bool(re.fullmatch(r"1[3-9]\d{9}", str(mobile or "").strip()))
+
+
+def mask_phone(phone: str) -> str:
+    p = str(phone or "")
+    return (p[:3] + "****" + p[-4:]) if len(p) >= 7 else p
+
+
+def sanitize(text) -> str:
+    s = str(text or "")
+    s = JWT_RE.sub("***JWT***", s)
+    s = BEARER_RE.sub(r"\1***", s)
+    s = SECRET_RE.sub(r"\1***", s)
+    return s
+
+
+def _form_encode(data: dict) -> bytes:
+    norm = {}
+    for k, v in (data or {}).items():
+        if v is None:
+            continue
+        if isinstance(v, bool):
+            norm[k] = "true" if v else "false"
+        else:
+            norm[k] = str(v)
+    return urllib.parse.urlencode(norm).encode("utf-8")
+
+
+def _is_allowed_doubao_url(url: str) -> bool:
+    """只允许 https 且主机为 doubao.com 或其子域名（防 SSRF）。"""
+    try:
+        u = urllib.parse.urlparse(str(url or ""))
+    except ValueError:
+        return False
+    if u.scheme != "https":
+        return False
+    host = (u.hostname or "").lower()
+    return host == "doubao.com" or host.endswith(".doubao.com")
+
+
+class _DoubaoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    max_redirections = 8
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        if not _is_allowed_doubao_url(target):
+            raise urllib.error.URLError("blocked redirect to non-doubao host")
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+def new_passport_session():
+    cj = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(cj),
+        _DoubaoRedirectHandler(),
+    )
+    return cj, opener
+
+
+def _csrf_from_jar(cj) -> str:
+    for c in cj:
+        if c.name == "passport_csrf_token" and c.value:
+            return c.value
+    return ""
+
+
+def _ensure_csrf(cj, opener, timeout: float = 15.0) -> str:
+    csrf = _csrf_from_jar(cj)
+    if csrf:
+        return csrf
+    try:
+        req = urllib.request.Request(
+            PASSPORT_ORIGIN + "/passport/safe/csrf_token/?aid=497858",
+            headers={"User-Agent": UA, "Referer": "https://www.doubao.com/"},
+        )
+        with opener.open(req, timeout=timeout) as resp:
+            resp.read(65536)
+    except Exception:
+        pass
+    return _csrf_from_jar(cj)
+
+
+def _warm_base_cookies(cj, opener, timeout: float = 8.0) -> None:
+    """对齐官方浏览器：先访问豆包首页拿服务端下发的 ttwid 等基础 Cookie（失败不阻塞登录流程）。"""
+    for c in cj:
+        if c.name == "ttwid" and c.value:
+            return
+    try:
+        req = urllib.request.Request(
+            "https://www.doubao.com/",
+            headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+        )
+        with opener.open(req, timeout=timeout) as resp:
+            resp.read(65536)
+    except Exception:
+        pass
+
+
+def _log_qr_upstream_error(state: str, http_status: int, data: dict, sess: dict) -> None:
+    """记录脱敏的上游扫码轮询错误，便于定位真实 error_code（绝不写 token / cookie 值）。"""
+    try:
+        log_dir = Path(__file__).resolve().parent / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / "doubao_qr_error.log"
+        d = data.get("data") if isinstance(data.get("data"), dict) else {}
+        desc = str(d.get("description") or "")[:120]
+        desc = sanitize(desc)
+        top_msg = str(data.get("message") or "")[:80]
+        cookie_names = sorted({c.name for c in sess.get("cj", []) if c.name})
+        line = {
+            "ts": datetime.now(TZ8).strftime("%Y-%m-%d %H:%M:%S"),
+            "state8": str(state)[:8],
+            "http": http_status,
+            "err_code": d.get("error_code"),
+            "up_status": d.get("status"),
+            "desc": desc,
+            "top_msg": top_msg,
+            "has_captcha": bool(d.get("captcha")),
+            "scan_app_id": d.get("scan_app_id"),
+            "err_count": int(sess.get("qr_err_count") or 0),
+            "age_s": int(_now_ts() - float(sess.get("created") or _now_ts())),
+            "cookies": cookie_names,
+        }
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+        if os.name != "nt":
+            os.chmod(log_path, 0o600)
+    except Exception:
+        pass
+
+
+def cookies_to_header(cj) -> str:
+    """把 cookiejar 中 doubao.com 域 Cookie 合并为请求头字符串；重名优先根域 .doubao.com。"""
+    items = [c for c in cj if c.name and c.value and (c.domain or "").endswith("doubao.com")]
+    items.sort(key=lambda c: 1 if (c.domain or "").lstrip(".") == "doubao.com" else 0)
+    merged = {}
+    for c in items:
+        merged[c.name] = c.value
+    return "; ".join(f"{k}={v}" for k, v in merged.items())
+
+
+def _http_call(opener, method: str, path: str, query: dict | None = None, form: dict | None = None,
+               csrf: str = "", timeout: float = 20.0) -> tuple[int, dict, str]:
+    qs = dict(query or {})
+    qs.setdefault("aid", "497858")
+    url = PASSPORT_ORIGIN + path
+    if qs:
+        url += "?" + urllib.parse.urlencode(qs)
+    headers = {
+        "User-Agent": UA,
+        "Accept": "application/json, text/plain, */*",
+        "Referer": PASSPORT_ORIGIN + "/login",
+        "Origin": PASSPORT_ORIGIN,
+    }
+    if csrf:
+        headers["x-tt-passport-csrf-token"] = csrf
+    body = None
+    if method.upper() != "GET":
+        body = _form_encode(form or {})
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+    req = urllib.request.Request(url, data=body, method=method.upper(), headers=headers)
+    raw = b""
+    status = 0
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+            raw = resp.read(1024 * 1024)
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        try:
+            raw = exc.read(1024 * 1024)
+        except Exception:
+            raw = b""
+        finally:
+            exc.close()
+    text = raw.decode("utf-8", "replace")
+    try:
+        data = json.loads(text) if text.strip() else {}
+    except ValueError:
+        data = {}
+    return status, (data if isinstance(data, dict) else {}), text
+
+
+def _passport_error(data: dict, raw_text: str = "") -> str:
+    d = data.get("data") if isinstance(data.get("data"), dict) else {}
+    top_msg = str(data.get("message") or "").strip()
+    if top_msg.lower() == "success":
+        top_msg = ""
+    msg = str(
+        d.get("description") or d.get("msg") or data.get("description") or data.get("msg") or top_msg or ""
+    ).strip()
+    if not msg:
+        msg = "登录接口返回异常"
+        if raw_text:
+            msg += "：" + sanitize(raw_text[:80])
+    code = d.get("error_code")
+    if code in (None, ""):
+        code = data.get("error_code")
+    return msg if code in (None, "") else f"{msg}（code {code}）"
+
+
+def _strip_bbcode(text: str) -> str:
+    s = re.sub(r"\[/\]|\[/?[a-zA-Z]+(?:=[^\]]+)?\]", "", str(text or ""))
+    return s.strip()
+
+
+def _extract_qr_hint(raw_copywriting) -> str:
+    if not raw_copywriting:
+        return "请使用官方提示的 App 扫码并确认登录"
+    try:
+        obj = json.loads(raw_copywriting) if isinstance(raw_copywriting, str) else raw_copywriting
+        if isinstance(obj, dict):
+            title = _strip_bbcode(obj.get("title"))
+            desc = _strip_bbcode(obj.get("desc"))
+            joined = "，".join(x for x in (title, desc) if x)
+            if joined:
+                return joined[:160]
+    except Exception:
+        pass
+    return _strip_bbcode(raw_copywriting)[:160] or "请使用官方提示的 App 扫码并确认登录"
+
+
+def _qr_payload_from_resp(data: dict) -> dict | None:
+    d = data.get("data") if isinstance(data.get("data"), dict) else {}
+    err = d.get("error_code")
+    token = str(d.get("token") or "").strip()
+    qr = str(d.get("qrcode") or "").strip()
+    if err not in (0, None) or not token or not qr:
+        return None
+    exp_ts = d.get("expire_time")
+    now = _now_ts()
+    try:
+        exp_ts = float(exp_ts)
+    except (TypeError, ValueError):
+        exp_ts = now + 60
+    expires_in = int(max(15, min(180, exp_ts - now)))
+    return {
+        "token": token,
+        "qr": qr,
+        "hint": _extract_qr_hint(d.get("copywriting")),
+        "expires_in": expires_in,
+        "expire_at": exp_ts,
+    }
+
+
+def _passport_gen_qr(cj, opener) -> dict:
+    csrf = _ensure_csrf(cj, opener)
+    _, data, raw_text = _http_call(
+        opener, "GET", "/passport/web/get_qrcode/",
+        query={"next": QR_NEXT, "aid": "497858"}, csrf=csrf, timeout=20,
+    )
+    payload = _qr_payload_from_resp(data)
+    if not payload:
+        raise RuntimeError(_passport_error(data, raw_text))
+    return payload
+
+
+# --------------------------------------------------------------------------
+# 状态与账本（只读本地，不联网）
+# --------------------------------------------------------------------------
+
+def schedule_time_strings() -> list[str]:
+    """返回豆包配置的 HH:MM 时间点字符串列表（默认 09:05/09:35/11:05/15:05）。"""
+    dc = load_dc()
+    settings = {}
+    if dc is not None:
+        try:
+            settings = dc.load_config().get("settings") or {}
+        except Exception:
+            settings = {}
+    raw_times = settings.get("schedule_times")
+    out = []
+    if isinstance(raw_times, list):
+        for item in raw_times:
+            s = str(item or "").strip()
+            m = re.fullmatch(r"(\d{1,2}):(\d{2})", s)
+            if m:
+                h, mi = int(m.group(1)), int(m.group(2))
+                if 0 <= h <= 23 and 0 <= mi <= 59:
+                    t = f"{h:02d}:{mi:02d}"
+                    if t not in out:
+                        out.append(t)
+        if raw_times == [] or out:
+            return sorted(out)
+    # 默认回退到 CRON_TIMES
+    cron_raw = getattr(dc, "CRON_TIMES", None) if dc is not None else None
+    slots = []
+    if cron_raw:
+        for spec in cron_raw:
+            try:
+                parts = str(spec).split()
+                mi, h = int(parts[0]), int(parts[1])
+                if 0 <= h <= 23 and 0 <= mi <= 59:
+                    t = f"{h:02d}:{mi:02d}"
+                    if t not in slots:
+                        slots.append(t)
+            except (ValueError, IndexError, TypeError):
+                continue
+    return sorted(slots) if slots else ["09:05", "09:35", "11:05", "15:05"]
+
+
+def doubao_slots() -> tuple:
+    """返回豆包定时签到时点 ((hour, minute), ...)，供 WorkBuddy scheduler.py 与看板共用同一数据源。"""
+    out = []
+    for t in schedule_time_strings():
+        h, m = int(t[:2]), int(t[3:])
+        out.append((h, m))
+    return tuple(out)
+
+
+@contextlib.contextmanager
+def _run_file_lock():
+    """跨进程豆包执行锁：手动（看板）与定时（wbdaily）共用，防止两个进程同时跑 doubao_checkin。"""
+    lock_path = doubao_home() / "logs" / "doubao_run.lock"
+    fd = None
+    acquired = False
+    try:
+        os.makedirs(str(lock_path.parent), exist_ok=True)
+        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+        if os.name != "nt":
+            import fcntl
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+            except OSError:
+                acquired = False
+        else:
+            acquired = True
+        yield acquired
+    finally:
+        if fd is not None:
+            if acquired and os.name != "nt":
+                try:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            os.close(fd)
+
+
+def _next_run_info(dc) -> dict:
+    strings = schedule_time_strings()
+    now = beijing_now()
+    cands = []
+    for s in strings:
+        hour, minute = int(s[:2]), int(s[3:])
+        t = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if t <= now:
+            t += timedelta(days=1)
+        cands.append(t)
+    nr = min(cands) if cands else None
+    return {
+        "at": nr.strftime("%H:%M") if nr else "未启用",
+        "date": nr.strftime("%Y-%m-%d") if nr else "",
+        "slots": strings,
+        "in_seconds": max(0, int((nr - now).total_seconds())) if nr else 0,
+        "enabled": bool(strings),
+    }
+
+
+def build_summary() -> dict:
+    """给 WorkBuddy 总览用的轻量只读摘要：只读本地配置与账本，绝不联网，失败也不影响主看板。"""
+    dc = load_dc()
+    if dc is None:
+        return {"available": False, "reason": "未找到豆包子系统 doubao_checkin.py"}
+    try:
+        cfg = dc.load_config()
+        accounts = cfg.get("accounts") or []
+        ledger = dc.load_ledger(dc.today_key())
+        counts = {"total": len(accounts), "done": 0, "pending": 0, "issues": 0, "no_task": 0}
+        for a in accounts:
+            ent = (ledger.get("accounts") or {}).get(str(a.get("name") or "")) or {}
+            st = str(ent.get("status") or "unchecked")
+            if st in OK_STATES:
+                counts["done"] += 1
+            elif st == "no_task":
+                counts["no_task"] += 1
+            elif st in ("unchecked", "ready"):
+                counts["pending"] += 1
+            else:
+                counts["issues"] += 1
+        enabled_n = sum(1 for a in accounts if a.get("enabled") is not False)
+        return {
+            "available": True,
+            "today": dc.today_key(),
+            "counts": counts,
+            "enabled_count": enabled_n,
+            "schedule_times": schedule_time_strings(),
+            "next_run": _next_run_info(dc),
+        }
+    except Exception as exc:
+        return {"available": True, "error": sanitize(str(exc))[:120], "counts": {"total": 0, "done": 0, "pending": 0, "issues": 0, "no_task": 0}}
+
+
+def build_overview() -> dict:
+    """豆包页完整数据：本地账本状态 + 7 天历史 + 下次排程（纯本地读）。"""
+    dc = load_dc()
+    if dc is None:
+        return {"ok": False, "available": False, "error": f"未找到豆包子系统（{doubao_home()}）"}
+    try:
+        cfg = dc.load_config()
+        accounts = cfg.get("accounts") or []
+        day = dc.today_key()
+        ledger = dc.load_ledger(day)
+        labels = dict(getattr(dc, "STATE_LABELS", {}))
+        labels.update(STATUS_LABELS)
+        rows = []
+        counts = {"total": len(accounts), "done": 0, "pending": 0, "issues": 0, "no_task": 0}
+        last_run = ""
+        for a in accounts:
+            name = str(a.get("name") or "")
+            ent = (ledger.get("accounts") or {}).get(name) or {}
+            st = str(ent.get("status") or "unchecked")
+            if st in OK_STATES:
+                counts["done"] += 1
+            elif st == "no_task":
+                counts["no_task"] += 1
+            elif st in ("unchecked", "ready"):
+                counts["pending"] += 1
+            else:
+                counts["issues"] += 1
+            last_at = str(ent.get("last_at") or "")
+            if last_at > last_run:
+                last_run = last_at
+            enabled = a.get("enabled") is not False
+            # 若最近一次只读探测已确认登录失效且账本尚未记录，界面直接标红「登录失效」
+            eff_st = st
+            if st in ("unchecked", "ready") and a.get("last_state") == "auth_expired":
+                eff_st = "auth_expired"
+            rows.append({
+                "name": name,
+                "status": eff_st,
+                "label": labels.get(eff_st, eff_st),
+                "enabled": enabled,
+                "terminal": bool(ent.get("terminal")),
+                "attempts": ent.get("attempts", 0),
+                "last_at": last_at,
+                "detail": sanitize(str(ent.get("detail") or ""))[:200],
+                "continuous_days": ent.get("continuous_days"),
+                "total_amount": ent.get("total_amount"),
+                "reward": ent.get("reward"),
+                "added_at": a.get("added_at") or "",
+                "cookie_updated_at": a.get("cookie_updated_at") or a.get("updated_at") or a.get("added_at") or "",
+                "last_verified_at": a.get("last_verified_at") or "",
+            })
+        history = []
+        ldir = Path(dc.data_dir()) / "ledger"
+        if ldir.is_dir():
+            files = sorted(ldir.glob("*.json"))[-7:]
+            for f in files:
+                try:
+                    led = json.loads(f.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                accs = led.get("accounts") if isinstance(led.get("accounts"), dict) else {}
+                states = [v.get("status") for v in accs.values() if isinstance(v, dict)]
+                history.append({
+                    "date": f.stem,
+                    "done": sum(1 for s in states if s in OK_STATES),
+                    "issues": sum(1 for s in states if s not in OK_STATES + ("no_task",)),
+                    "no_task": sum(1 for s in states if s == "no_task"),
+                    "summary": "；".join(
+                        f"{k}:{labels.get(v.get('status'), v.get('status'))}"
+                        for k, v in accs.items() if isinstance(v, dict)
+                    )[:200],
+                })
+        # 近 30 天日历与趋势聚合（纯本地账本，按当前账号备注名对齐）
+        today_dt = beijing_now().date()
+        acct_names = [r["name"] for r in rows if r["enabled"]]
+        cal = []
+        for offset in range(29, -1, -1):
+            d_obj = today_dt - timedelta(days=offset)
+            d_key = d_obj.strftime("%Y-%m-%d")
+            led = dc.load_ledger(d_key)
+            accs = led.get("accounts") or {}
+            items = {}
+            done_c = 0
+            for nm in acct_names:
+                ent = accs.get(nm) or {}
+                st_v = str(ent.get("status") or "")
+                items[nm] = st_v or "none"
+                if st_v in OK_STATES:
+                    done_c += 1
+            cal.append({
+                "date": d_key,
+                "done": done_c,
+                "total": len(acct_names),
+                "items": items,
+            })
+        trend = []
+        for row_c in cal[-14:]:
+            totals = {}
+            led = dc.load_ledger(row_c["date"])
+            for nm in acct_names:
+                ent = (led.get("accounts") or {}).get(nm) or {}
+                if ent.get("total_amount") is not None:
+                    totals[nm] = ent.get("total_amount")
+            trend.append({"date": row_c["date"][5:], "full_date": row_c["date"], "done": row_c["done"], "totals": totals})
+
+        return {
+            "ok": True,
+            "available": True,
+            "now": beijing_now().isoformat(timespec="seconds"),
+            "today": day,
+            "accounts": rows,
+            "counts": counts,
+            "last_run": last_run,
+            "next_run": _next_run_info(dc),
+            "schedule_times": schedule_time_strings(),
+            "calendar": cal,
+            "trend": trend,
+            "history": history,
+        }
+    except Exception as exc:
+        return {"ok": False, "available": True, "error": sanitize(str(exc))[:160]}
+
+
+# --------------------------------------------------------------------------
+# 账号入库（加文件锁 + 只读校验 + account_key 去重 + seed 保持 + name 唯一）
+# --------------------------------------------------------------------------
+
+@contextlib.contextmanager
+def _config_file_lock(home: Path):
+    lock_path = home / "config.json.lock"
+    fd = None
+    try:
+        os.makedirs(home, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+        if os.name != "nt":
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        if fd is not None:
+            if os.name != "nt":
+                try:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            os.close(fd)
+
+
+def _account_info_nickname(opener) -> str:
+    """尽力查询豆包昵称（失败静默返回空串，绝不阻断登录）。"""
+    try:
+        req = urllib.request.Request(
+            PASSPORT_ORIGIN + "/passport/account/info/v2/?aid=497858",
+            headers={"User-Agent": UA, "Referer": PASSPORT_ORIGIN + "/chat/", "Accept": "application/json"},
+        )
+        with opener.open(req, timeout=8) as resp:
+            body = json.loads(resp.read(262144).decode("utf-8", "replace") or "{}")
+        data = body.get("data") if isinstance(body.get("data"), dict) else {}
+        for k in ("nickname", "name", "screen_name", "username"):
+            v = str(data.get(k) or "").strip()
+            if v:
+                return v[:30]
+    except Exception:
+        pass
+    return ""
+
+
+def _uid_from_cookie_jar(cj) -> str:
+    for key in ("uid_tt", "uid_tt_ss", "passport_auth_user_id"):
+        for c in cj:
+            if c.name == key and c.value:
+                return str(c.value)
+    return ""
+
+
+def _upsert_account(dc, cookie: str, label: str = "", account_key: str = "", force: bool = False,
+                    phone_plain: str = "", explicit_name: bool = False) -> dict:
+    cookie = dc.normalize_cookie(cookie)
+    if not dc.cookie_looks_valid(cookie):
+        return {"ok": False, "error": "未获取到有效的豆包会话 Cookie（缺少 sessionid/sid_tt），请重新登录"}
+
+    cfg = dc.load_config()
+    accounts = cfg.setdefault("accounts", [])
+    existing = None
+    if explicit_name and label:
+        existing = next((a for a in accounts if a.get("name") == label), None)
+    if existing is None and account_key:
+        existing = next((a for a in accounts if account_key and a.get("account_key") == account_key), None)
+
+    seed = existing.get("seed") if existing and existing.get("seed") else secrets.token_hex(8)
+    timeout = float((cfg.get("settings") or {}).get("timeout_seconds", getattr(dc, "TIMEOUT_DEFAULT", 20)))
+    try:
+        d = dc.query_detail(cookie, seed, timeout)
+    except dc.ApiError as exc:
+        d = {"state": "skip"}
+        verify_note = f"（暂时无法联网校验：{sanitize(str(exc))[:60]}，已先保存）"
+    except Exception as exc:
+        d = {"state": "skip"}
+        verify_note = f"（校验异常已先保存：{sanitize(str(exc))[:50]}）"
+    else:
+        verify_note = ""
+        st = d.get("state")
+        if st == "auth_expired":
+            return {"ok": False, "error": "登录态校验失败（710012001 Cookie 无效或已过期），请重新扫码/手机号登录"}
+        if st == "no_task" and not force:
+            return {
+                "ok": False,
+                "error": "该账号任务面板里没有「天天领额度」每日签到任务（豆包工作版/企业号无此玩法）。确认仍要添加可勾选「无签到任务也保存」。",
+            }
+
+    ts = beijing_now().isoformat(timespec="seconds")
+    base_name = str(label or "").strip()[:40]
+    if not base_name:
+        if phone_plain:
+            base_name = mask_phone(phone_plain)
+        else:
+            base_name = f"豆包号-{account_key[-6:]}" if account_key else f"豆包账号-{secrets.token_hex(2)}"
+
+    if existing is not None and not (explicit_name and label):
+        # 非显式改名重登时保持原 name 不变，保证历史账本 key 连续
+        final_name = str(existing.get("name") or base_name)
+    else:
+        taken = {str(a.get("name")) for a in accounts if a is not existing}
+        final_name = base_name
+        n = 2
+        while final_name in taken:
+            suffix = f"-{n}"
+            final_name = base_name[: max(1, 40 - len(suffix))] + suffix
+            n += 1
+
+    with _config_file_lock(Path(dc.home_dir())):
+        # 锁内重读，防并发登录覆盖彼此新增账号
+        cfg = dc.load_config()
+        accounts = cfg.setdefault("accounts", [])
+        target = None
+        for a in accounts:
+            if existing is not None and a is existing:
+                target = a
+                break
+            if existing is not None and existing.get("name") and a.get("name") == existing.get("name"):
+                target = a
+                break
+            if account_key and a.get("account_key") == account_key:
+                target = a
+                break
+        # 若并发间已有同名但不同 account_key，重算唯一 name
+        if target is None:
+            taken = {str(a.get("name")) for a in accounts}
+            if final_name in taken:
+                base = final_name
+                n = 2
+                while final_name in taken:
+                    suffix = f"-{n}"
+                    final_name = base[: max(1, 40 - len(suffix))] + suffix
+                    n += 1
+            item = {"name": final_name, "cookie": cookie, "seed": seed, "added_at": ts,
+                    "enabled": True, "cookie_updated_at": ts}
+            if account_key:
+                item["account_key"] = account_key
+            accounts.append(item)
+            is_update = False
+        else:
+            target["cookie"] = cookie
+            target["seed"] = target.get("seed") or seed
+            target["updated_at"] = ts
+            target["cookie_updated_at"] = ts
+            if account_key:
+                target["account_key"] = account_key
+            if (explicit_name and label) or not existing.get("name"):
+                target["name"] = final_name
+            else:
+                final_name = target["name"]
+            is_update = True
+        # 记录本次校验活性状态（清除旧的登录失效标记）
+        try:
+            if isinstance(d, dict) and d.get("state") and d.get("state") != "skip":
+                target_state_name = final_name
+                for item_a in accounts:
+                    if item_a.get("name") == target_state_name:
+                        item_a["last_state"] = d.get("state")
+                        item_a["last_verified_at"] = ts
+        except Exception:
+            pass
+        dc.save_config(cfg)
+        total = len(accounts)
+
+    verb = "已更新账号" if is_update else "已添加账号"
+    return {
+        "ok": True,
+        "status": "success",
+        "account": final_name,
+        "updated": is_update,
+        "total": total,
+        "message": f"{verb}「{final_name}」{verify_note}，当前共 {total} 个豆包账号",
+    }
+
+
+def _tail_sanitize(text: str, limit: int = 80) -> str:
+    lines = str(text or "").strip().splitlines()[-limit:]
+    return "\n".join(sanitize(l)[:400] for l in lines)
+
+
+# --------------------------------------------------------------------------
+# 扫码登录（会话只存服务端内存）
+# --------------------------------------------------------------------------
+
+def _prune_sessions() -> None:
+    now = _now_ts()
+    for k in [k for k, v in _QR_SESSIONS.items() if now - v.get("created", 0) > QR_SESSION_TTL]:
+        _QR_SESSIONS.pop(k, None)
+    for k in [k for k, v in _SMS_SESSIONS.items() if now - v.get("created", 0) > SMS_SESSION_TTL]:
+        _SMS_SESSIONS.pop(k, None)
+    for k in [k for k, v in _SMS_LAST_SENT.items() if now - v > 3600]:
+        _SMS_LAST_SENT.pop(k, None)
+
+
+def _new_qr_context() -> tuple:
+    """创建全新的干净 passport 会话（新 CookieJar + 新 opener + 基础 Cookie + 新二维码）。"""
+    cj, opener = new_passport_session()
+    _warm_base_cookies(cj, opener)
+    _ensure_csrf(cj, opener)
+    payload = _passport_gen_qr(cj, opener)
+    return cj, opener, payload
+
+
+def qr_start(body: dict) -> tuple[int, dict]:
+    dc = load_dc()
+    if dc is None:
+        return 503, {"ok": False, "error": f"豆包子系统未安装或未找到（{doubao_home()}）"}
+    label = str((body or {}).get("label") or "").strip()[:40]
+    force = bool((body or {}).get("force"))
+    try:
+        cj, opener, payload = _new_qr_context()
+        state = secrets.token_hex(16)
+        with _STATE_LOCK:
+            _prune_sessions()
+            _QR_SESSIONS[state] = {
+                "created": _now_ts(), "cj": cj, "opener": opener,
+                "token": payload["token"], "next": QR_NEXT,
+                "qr": payload["qr"], "hint": payload["hint"],
+                "expires_in": payload["expires_in"], "expire_at": payload["expire_at"],
+                "label": label, "force": force, "status": "pending", "done": False, "result": None,
+                "qr_err_count": 0,
+            }
+        return 200, {
+            "ok": True, "state": state, "qr": payload["qr"], "hint": payload["hint"],
+            "expires_in": payload["expires_in"],
+        }
+    except Exception as exc:
+        return 502, {"ok": False, "error": "获取豆包登录二维码失败：" + sanitize(str(exc))[:120]}
+
+
+def qr_refresh(body: dict) -> tuple[int, dict]:
+    state = str((body or {}).get("state") or "").strip()
+    with _STATE_LOCK:
+        sess = _QR_SESSIONS.get(state)
+    if not sess:
+        return 404, {"ok": False, "error": "扫码会话不存在或已过期，请重新获取二维码"}
+    try:
+        # 不复用旧 CookieJar：旧会话若已被上游风控标记，换新 token 也会持续报错
+        cj, opener, payload = _new_qr_context()
+        with _STATE_LOCK:
+            sess.update({
+                "created": _now_ts(), "cj": cj, "opener": opener,
+                "token": payload["token"], "qr": payload["qr"], "hint": payload["hint"],
+                "expires_in": payload["expires_in"], "expire_at": payload["expire_at"],
+                "status": "pending", "done": False, "result": None, "qr_err_count": 0,
+            })
+        return 200, {
+            "ok": True, "state": state, "qr": payload["qr"], "hint": payload["hint"],
+            "expires_in": payload["expires_in"],
+        }
+    except Exception as exc:
+        return 502, {"ok": False, "error": "刷新二维码失败：" + sanitize(str(exc))[:120]}
+
+
+def qr_poll(body: dict) -> tuple[int, dict]:
+    dc = load_dc()
+    if dc is None:
+        return 503, {"ok": False, "error": "豆包子系统不可用"}
+    state = str((body or {}).get("state") or "").strip()
+    with _STATE_LOCK:
+        sess = _QR_SESSIONS.get(state)
+        if not sess:
+            return 404, {"ok": False, "error": "扫码会话不存在或已失效，请重新获取二维码"}
+        if _now_ts() - sess.get("created", 0) > QR_SESSION_TTL:
+            _QR_SESSIONS.pop(state, None)
+            return 400, {"ok": False, "status": "expired", "error": "扫码会话已超时，请重新获取二维码"}
+        if sess.get("done") and sess.get("result"):
+            return sess["result"]
+        if state in _QR_ACTIVE:
+            st = sess.get("status") or "pending"
+            msg_map = {"pending": "等待扫码…", "scanned": "已扫码，请在手机上确认登录…"}
+            return 200, {"ok": True, "status": st, "message": msg_map.get(st, "正在处理…")}
+        _QR_ACTIVE.add(state)
+
+    try:
+        csrf = _csrf_from_jar(sess["cj"])
+        http_status, data, raw_text = _http_call(
+            sess["opener"], "GET", "/passport/web/check_qrconnect/",
+            query={"next": sess.get("next") or QR_NEXT, "token": sess["token"], "aid": "497858"},
+            csrf=csrf, timeout=20,
+        )
+        d = data.get("data") if isinstance(data.get("data"), dict) else {}
+        err_code = d.get("error_code")
+        if err_code is None:
+            err_code = data.get("error_code")
+        st = str(d.get("status") or "").strip()
+
+        if st == "new" and err_code in (0, None):
+            with _STATE_LOCK:
+                sess["status"] = "pending"
+                sess["qr_err_count"] = 0
+            return 200, {"ok": True, "status": "pending", "message": "等待扫码…"}
+        if st == "scanned" and err_code in (0, None):
+            with _STATE_LOCK:
+                sess["status"] = "scanned"
+                sess["qr_err_count"] = 0
+            return 200, {"ok": True, "status": "scanned", "message": "已扫码，请在手机上确认登录…"}
+        if st in ("expired", "refused") and err_code in (0, None):
+            with _STATE_LOCK:
+                sess["status"] = st
+                sess["qr_err_count"] = 0
+            return 200, {"ok": True, "status": st, "message": "二维码已过期或已取消，请点击「刷新二维码」"}
+        if st != "confirmed":
+            if err_code not in (0, None):
+                # 上游业务错误（如扫码后风控「服务繁忙」）：不再吞成正常 pending 死循环。
+                # 首次先短提示并复查一次；连续非零则用全新干净会话自动换码，避免旧 CookieJar 被污染后无法恢复。
+                with _STATE_LOCK:
+                    cnt = int(sess.get("qr_err_count") or 0) + 1
+                    sess["qr_err_count"] = cnt
+                    sess["status"] = "pending"
+                _log_qr_upstream_error(state, http_status, data, sess)
+                if cnt < 2:
+                    return 200, {"ok": True, "status": "pending", "message": "正在确认扫码状态…"}
+                try:
+                    cj, opener, payload = _new_qr_context()
+                except Exception:
+                    return 200, {
+                        "ok": False, "status": "failed",
+                        "error": "豆包登录服务暂时繁忙，请点击「刷新二维码」重试，或改用「手机号登录」",
+                    }
+                with _STATE_LOCK:
+                    sess.update({
+                        "created": _now_ts(), "cj": cj, "opener": opener,
+                        "token": payload["token"], "qr": payload["qr"], "hint": payload["hint"],
+                        "expires_in": payload["expires_in"], "expire_at": payload["expire_at"],
+                        "status": "pending", "done": False, "result": None, "qr_err_count": 0,
+                    })
+                return 200, {
+                    "ok": True, "status": "pending", "auto_refreshed": True,
+                    "qr": payload["qr"], "hint": payload["hint"], "expires_in": payload["expires_in"],
+                    "message": "二维码已自动更新，请用抖音 APP 扫码确认",
+                }
+            with _STATE_LOCK:
+                sess["qr_err_count"] = 0
+            return 200, {"ok": True, "status": "pending", "message": "等待扫码…"}
+
+        # confirmed：跟随官方回跳地址收集会话 Cookie
+        redirect_url = str(d.get("redirect_url") or "").strip()
+        if redirect_url:
+            redirect_url = urllib.parse.urljoin(PASSPORT_ORIGIN + "/", redirect_url)
+        else:
+            redirect_url = sess.get("next") or QR_NEXT
+        if not _is_allowed_doubao_url(redirect_url):
+            code, res = 200, {"ok": False, "status": "failed", "error": "官方回跳地址域名校验未通过，已安全拦截，请重试"}
+            with _STATE_LOCK:
+                sess["done"] = True
+                sess["token"] = ""
+                sess["result"] = (code, res)
+            return code, res
+
+        req = urllib.request.Request(
+            redirect_url,
+            headers={"User-Agent": UA, "Referer": PASSPORT_ORIGIN + "/login"},
+        )
+        with sess["opener"].open(req, timeout=20) as resp:
+            resp.read(16384)
+
+        cookie = cookies_to_header(sess["cj"])
+        if not dc.cookie_looks_valid(cookie):
+            code, res = 200, {
+                "ok": False, "status": "failed",
+                "error": "扫码回跳后未收到 sessionid 会话 Cookie（可能回跳未完成授权），请重试扫码或使用 Cookie 导入",
+            }
+            with _STATE_LOCK:
+                sess["done"] = True
+                sess["token"] = ""
+                sess["result"] = (code, res)
+            return code, res
+
+        nickname = _account_info_nickname(sess["opener"])
+        label = sess.get("label") or nickname
+        account_key = ""
+        uid = _uid_from_cookie_jar(sess["cj"])
+        if uid:
+            account_key = "uid:" + uid
+        res = _upsert_account(dc, cookie, label=label, account_key=account_key, force=bool(sess.get("force")))
+        if not res.get("ok"):
+            code, out = 200, {"ok": False, "status": "failed", "error": res.get("error") or "保存账号未通过校验"}
+        else:
+            code, out = 200, {"ok": True, "status": "success", "account": res.get("account"), "message": res.get("message")}
+        with _STATE_LOCK:
+            sess["done"] = True
+            sess["token"] = ""
+            sess["result"] = (code, out)
+        return code, out
+    except Exception as exc:
+        # 网络抖动不中断扫码：返回 pending 让前端继续下一轮（TTL 兜底）
+        return 200, {"ok": True, "status": sess.get("status") or "pending",
+                     "message": "网络波动，继续检测扫码状态…", "detail": sanitize(str(exc))[:80]}
+    finally:
+        with _STATE_LOCK:
+            _QR_ACTIVE.discard(state)
+
+
+# --------------------------------------------------------------------------
+# 手机号验证码登录
+# --------------------------------------------------------------------------
+
+def sms_send(body: dict) -> tuple[int, dict]:
+    dc = load_dc()
+    if dc is None:
+        return 503, {"ok": False, "error": "豆包子系统不可用"}
+    body = body or {}
+    mobile = str(body.get("mobile") or "").strip()
+    if not valid_mobile(mobile):
+        return 400, {"ok": False, "error": "请输入正确的 11 位大陆手机号"}
+
+    sms_type = os.environ.get("DOUBAO_SMS_TYPE", str(SMS_TYPE_DEFAULT))
+    try:
+        sms_type_int = int(sms_type)
+    except (TypeError, ValueError):
+        sms_type_int = SMS_TYPE_DEFAULT
+    if not (1 <= sms_type_int <= 999):
+        sms_type_int = SMS_TYPE_DEFAULT
+
+    label = str(body.get("label") or "").strip()[:40]
+    force = bool(body.get("force"))
+    phone_key = hashlib.sha256(("doubao-sms:" + mobile).encode("utf-8")).hexdigest()[:16]
+
+    now = _now_ts()
+    with _STATE_LOCK:
+        _prune_sessions()
+        if phone_key in _SMS_INFLIGHT:
+            return 429, {"ok": False, "error": "该手机号正在发送验证码，请稍候"}
+        last = _SMS_LAST_SENT.get(phone_key, 0)
+        elapsed = now - last
+        if elapsed < SMS_SEND_INTERVAL:
+            remain = int(SMS_SEND_INTERVAL - elapsed + 0.999)
+            return 429, {"ok": False, "retry_after": remain,
+                         "error": f"发送太频繁，请 {remain} 秒后再获取（同一手机号 60 秒内限发一次）"}
+        _SMS_INFLIGHT.add(phone_key)
+
+    try:
+        cj, opener = new_passport_session()
+        csrf = _ensure_csrf(cj, opener)
+        # 单次请求，绝不自动重试（防重复发送短信）
+        _, data, raw_text = _http_call(
+            opener, "POST", "/passport/web/send_code/",
+            query={"aid": "497858", "ts": str(int(_now_ts()))},
+            form=build_send_code_data(mobile, sms_type_int),
+            csrf=csrf, timeout=20,
+        )
+        d = data.get("data") if isinstance(data.get("data"), dict) else {}
+        err_code = d.get("error_code")
+        msg_top = str(data.get("message") or "")
+        success = (msg_top == "success") or (err_code == 0 and msg_top != "error")
+
+        if not success:
+            desc = _passport_error(data, raw_text)
+            has_captcha = bool(d.get("captcha"))
+            tip = "（触发了官方滑块/安全验证，建议直接改用上方「扫码登录」）" if has_captcha else "（未发送成功，可稍后重试或改用「扫码登录」）"
+            return 200, {"ok": False, "error": desc + tip, "error_code": err_code, "use_qr_hint": True}
+
+        sid = secrets.token_hex(16)
+        with _STATE_LOCK:
+            _SMS_LAST_SENT[phone_key] = _now_ts()
+            _SMS_SESSIONS[sid] = {
+                "created": _now_ts(), "mobile": mobile, "label": label, "force": force,
+                "cj": cj, "opener": opener,
+            }
+        return 200, {"ok": True, "session_id": sid, "retry_after": SMS_SEND_INTERVAL, "message": "验证码已发送，请注意查收短信"}
+    except Exception as exc:
+        return 502, {"ok": False, "error": "发送验证码请求异常：" + sanitize(str(exc))[:100] + "（未重试，请稍候再试或改用扫码登录）"}
+    finally:
+        with _STATE_LOCK:
+            _SMS_INFLIGHT.discard(phone_key)
+
+
+def sms_verify(body: dict) -> tuple[int, dict]:
+    dc = load_dc()
+    if dc is None:
+        return 503, {"ok": False, "error": "豆包子系统不可用"}
+    body = body or {}
+    sid = str(body.get("session_id") or "").strip()
+    code = str(body.get("code") or "").strip()
+    if not re.fullmatch(r"\d{4,8}", code):
+        return 400, {"ok": False, "error": "请输入短信中的数字验证码（4–8 位数字）"}
+
+    inflight_key = "sms-verify:" + sid
+    with _STATE_LOCK:
+        sess = _SMS_SESSIONS.get(sid)
+        if not sess:
+            return 400, {"ok": False, "error": "验证码会话不存在或已过期，请重新点击「获取验证码」"}
+        if _now_ts() - sess.get("created", 0) > SMS_SESSION_TTL:
+            _SMS_SESSIONS.pop(sid, None)
+            return 400, {"ok": False, "error": "验证码已过期（超过 10 分钟），请重新获取验证码"}
+        if inflight_key in _SMS_INFLIGHT:
+            return 429, {"ok": False, "error": "正在登录验证中，请稍候"}
+        _SMS_INFLIGHT.add(inflight_key)
+
+    try:
+        mobile = sess["mobile"]
+        csrf = _csrf_from_jar(sess["cj"])
+        _, data, raw_text = _http_call(
+            sess["opener"], "POST", "/passport/web/sms_login/",
+            query={"aid": "497858", "ts": str(int(_now_ts()))},
+            form=build_sms_login_data(mobile, code),
+            csrf=csrf, timeout=20,
+        )
+        cookie = cookies_to_header(sess["cj"])
+        has_session = dc.cookie_looks_valid(cookie)
+        d = data.get("data") if isinstance(data.get("data"), dict) else {}
+        msg_top = str(data.get("message") or "")
+
+        if not has_session:
+            desc = _passport_error(data, raw_text)
+            if d.get("profile_key") or d.get("verify_ticket"):
+                desc += "（官方要求二次安全验证，建议改用「扫码登录」完成）"
+            return 200, {"ok": False, "status": "failed", "error": desc}
+
+        # 登录成功：只读校验 + 入库（account_key 用手机号哈希去重，不落明文手机号）
+        phone_hash = hashlib.sha256(("doubao-phone:" + mobile).encode("utf-8")).hexdigest()[:12]
+        res = _upsert_account(
+            dc, cookie, label=sess.get("label") or "",
+            account_key="phone:" + phone_hash, force=bool(sess.get("force")),
+            phone_plain=mobile,
+        )
+        if res.get("ok"):
+            with _STATE_LOCK:
+                _SMS_SESSIONS.pop(sid, None)
+            return 200, {"ok": True, "status": "success", "account": res.get("account"), "message": res.get("message")}
+        return 200, {"ok": False, "status": "failed", "error": res.get("error") or "保存账号未通过校验"}
+    except Exception as exc:
+        return 200, {"ok": False, "status": "failed", "error": "登录验证请求异常：" + sanitize(str(exc))[:100] + "（可重试或改用扫码）"}
+    finally:
+        with _STATE_LOCK:
+            _SMS_INFLIGHT.discard(inflight_key)
+
+
+# --------------------------------------------------------------------------
+# 签到执行 / 实时只读查询 / Cookie 导入 / 删除 / 日志
+# --------------------------------------------------------------------------
+
+def run_checkin(body: dict) -> tuple[int, dict]:
+    dc = load_dc()
+    if dc is None:
+        return 503, {"ok": False, "error": "豆包子系统不可用"}
+    body = body or {}
+    name = str(body.get("name") or "").strip()
+    dry = bool(body.get("dry"))
+
+    # 校验指定账号是否存在（提前给出明确报错，不空跑）
+    if name:
+        cfg = dc.load_config()
+        names = [str(a.get("name")) for a in (cfg.get("accounts") or [])]
+        if name not in names:
+            return 404, {"ok": False, "error": f"找不到豆包账号「{name}」"}
+
+    if not _RUN_LOCK.acquire(blocking=False):
+        return 409, {"ok": False, "error": "已有豆包签到任务正在执行，请稍候"}
+
+    script = str(doubao_script())
+    args = [sys.executable, script, "run"]
+    if dry:
+        args.append("--dry")
+    if name:
+        args += ["--account", name]
+    try:
+        timeout = float(body.get("timeout") or 300)
+    except (TypeError, ValueError):
+        timeout = 300.0
+    timeout = max(30.0, min(600.0, timeout))
+    try:
+        with _run_file_lock() as file_ok:
+            if not file_ok:
+                return 409, {"ok": False, "code": 409, "error": "已有其他进程在执行豆包签到（跨进程锁占用），本轮跳过"}
+            env = dict(os.environ)
+            env["PYTHONUTF8"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
+            env["DOUBAO_CHECKIN_HOME"] = str(doubao_home())
+            try:
+                r = subprocess.run(
+                    args, cwd=str(project_root()), capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", timeout=timeout, env=env,
+                )
+                out = _tail_sanitize((r.stdout or "") + "\n" + (r.stderr or ""))
+                return 200, {
+                    "ok": r.returncode == 0,
+                    "code": r.returncode,
+                    "out": out,
+                    "message": ("豆包签到执行完成" if r.returncode == 0 else "豆包签到存在未成功项，详见输出（写失败按安全策略当天不重试）"),
+                }
+            except subprocess.TimeoutExpired as exc:
+                partial = ""
+                if exc.stdout:
+                    partial = exc.stdout if isinstance(exc.stdout, str) else exc.stdout.decode("utf-8", "replace")
+                return 200, {"ok": False, "code": -1, "out": _tail_sanitize(partial), "error": f"豆包签到执行超时（>{int(timeout)}s）已终止"}
+            except OSError as exc:
+                return 500, {"ok": False, "error": "启动豆包签到失败：" + str(exc)[:120]}
+    finally:
+        _RUN_LOCK.release()
+
+
+def live_check(body: dict) -> tuple[int, dict]:
+    """只读现场查询 detail（绝不调用领取接口、不写账本）。"""
+    dc = load_dc()
+    if dc is None:
+        return 503, {"ok": False, "error": "豆包子系统不可用"}
+    body = body or {}
+    only_name = str(body.get("name") or "").strip()
+    cfg = dc.load_config()
+    accounts = cfg.get("accounts") or []
+    if only_name:
+        accounts = [a for a in accounts if a.get("name") == only_name]
+        if not accounts:
+            return 404, {"ok": False, "error": f"找不到豆包账号「{only_name}」"}
+    timeout = float((cfg.get("settings") or {}).get("timeout_seconds", getattr(dc, "TIMEOUT_DEFAULT", 20)))
+    out = []
+    meta_updates = {}
+    for i, a in enumerate(accounts):
+        if i:
+            time.sleep(0.3)
+        name = str(a.get("name") or "")
+        if a.get("enabled") is False:
+            out.append({"name": name, "state": "disabled", "label": "已停用"})
+            continue
+        try:
+            d = dc.query_detail(a.get("cookie", ""), dc.seed_for(a), timeout)
+            new_ck = ""
+            if hasattr(dc, "pop_refreshed_cookie"):
+                try:
+                    new_ck = dc.pop_refreshed_cookie() or ""
+                except Exception:
+                    new_ck = ""
+        except dc.ApiError as exc:
+            out.append({"name": name, "state": "read_failed", "label": "查询失败", "msg": sanitize(str(exc))[:120]})
+            continue
+        st = d.get("state", "?")
+        item = {"name": name, "state": st, "label": STATUS_LABELS.get(st, st)}
+        if st in ("ready", "already"):
+            item.update({
+                "continuous_days": d.get("continuous_days", 0),
+                "total_amount": d.get("total_amount", 0),
+                "reward_amount": d.get("reward_amount", 0),
+            })
+        else:
+            item["msg"] = str(d.get("msg") or "")[:80]
+        meta_updates[name] = (st, new_ck)
+        out.append(item)
+
+    # 回写活性状态与上游续期 Cookie（若有），使「登录失效」标记与续期持久生效
+    if meta_updates and hasattr(dc, "save_config"):
+        try:
+            with _config_file_lock(Path(dc.home_dir())):
+                latest = dc.load_config()
+                ts_now = beijing_now().isoformat(timespec="seconds")
+                for item in latest.get("accounts") or []:
+                    nm = str(item.get("name") or "")
+                    if nm in meta_updates:
+                        st_v, new_ck = meta_updates[nm]
+                        item["last_state"] = st_v
+                        item["last_verified_at"] = ts_now
+                        if new_ck and item.get("cookie") != new_ck:
+                            item["cookie"] = new_ck
+                            item["cookie_updated_at"] = ts_now
+                            item["cookie_refresh_reason"] = "上游滑动续期自动捕获"
+                dc.save_config(latest)
+        except Exception:
+            pass
+    return 200, {"ok": True, "live": out, "checked_at": beijing_now().strftime("%H:%M:%S")}
+
+
+def cookie_import(body: dict) -> tuple[int, dict]:
+    dc = load_dc()
+    if dc is None:
+        return 503, {"ok": False, "error": "豆包子系统不可用"}
+    body = body or {}
+    name = str(body.get("name") or "").strip()
+    cookie = str(body.get("cookie") or "")
+    force = bool(body.get("force"))
+    if not name or len(name) > 40:
+        return 400, {"ok": False, "error": "账号备注名不能为空且不超过 40 字"}
+    if not cookie.strip():
+        return 400, {"ok": False, "error": "Cookie 不能为空"}
+    res = _upsert_account(dc, cookie, label=name, explicit_name=True, force=force)
+    code = 200 if res.get("ok") else 400
+    return code, res
+
+
+def delete_account(body: dict) -> tuple[int, dict]:
+    dc = load_dc()
+    if dc is None:
+        return 503, {"ok": False, "error": "豆包子系统不可用"}
+    body = body or {}
+    name = str(body.get("name") or "").strip()
+    if not name:
+        return 400, {"ok": False, "error": "缺少账号名"}
+    if _RUN_LOCK.locked():
+        return 409, {"ok": False, "error": "豆包签到任务正在执行，请稍后再删除"}
+    with _config_file_lock(Path(dc.home_dir())):
+        cfg = dc.load_config()
+        accounts = cfg.get("accounts") or []
+        kept = [a for a in accounts if a.get("name") != name]
+        if len(kept) == len(accounts):
+            return 404, {"ok": False, "error": f"找不到豆包账号「{name}」"}
+        cfg["accounts"] = kept
+        dc.save_config(cfg)
+    return 200, {"ok": True, "removed": name, "remaining": len(kept), "message": f"已删除豆包账号「{name}」，历史账本保留"}
+
+
+def rename_account(body: dict) -> tuple[int, dict]:
+    """修改账号备注名：config 原地改名 + 迁移每日账本键名（保证历史日历连续）。"""
+    dc = load_dc()
+    if dc is None:
+        return 503, {"ok": False, "error": "豆包子系统不可用"}
+    body = body or {}
+    old_name = str(body.get("old_name") or body.get("name") or "").strip()
+    new_name = str(body.get("new_name") or "").strip()[:40]
+    if not old_name or not new_name:
+        return 400, {"ok": False, "error": "原名称与新备注名都不能为空"}
+    if _RUN_LOCK.locked():
+        return 409, {"ok": False, "error": "豆包签到任务正在执行，请稍后再改名"}
+    with _config_file_lock(Path(dc.home_dir())):
+        cfg = dc.load_config()
+        accounts = cfg.get("accounts") or []
+        target = next((a for a in accounts if a.get("name") == old_name), None)
+        if not target:
+            return 404, {"ok": False, "error": f"找不到豆包账号「{old_name}」"}
+        if new_name != old_name and any(a.get("name") == new_name for a in accounts):
+            return 400, {"ok": False, "error": f"备注名「{new_name}」已被其他账号使用"}
+        target["name"] = new_name
+        dc.save_config(cfg)
+    if new_name != old_name and hasattr(dc, "data_dir"):
+        ldir = Path(dc.data_dir()) / "ledger"
+        if ldir.is_dir():
+            for f in ldir.glob("*.json"):
+                try:
+                    led = json.loads(f.read_text(encoding="utf-8"))
+                    accs = led.get("accounts") if isinstance(led.get("accounts"), dict) else None
+                    if accs is not None and old_name in accs and new_name not in accs:
+                        accs[new_name] = accs.pop(old_name)
+                        f.write_text(json.dumps(led, ensure_ascii=False, indent=2), encoding="utf-8")
+                except (OSError, ValueError):
+                    continue
+    return 200, {"ok": True, "old_name": old_name, "name": new_name, "message": f"备注已改为「{new_name}」"}
+
+
+def toggle_account(body: dict) -> tuple[int, dict]:
+    """启用/停用账号：停用后定时与全部手动签到跳过该账号。"""
+    dc = load_dc()
+    if dc is None:
+        return 503, {"ok": False, "error": "豆包子系统不可用"}
+    body = body or {}
+    name = str(body.get("name") or "").strip()
+    enabled = bool(body.get("enabled"))
+    if not name:
+        return 400, {"ok": False, "error": "缺少账号名"}
+    with _config_file_lock(Path(dc.home_dir())):
+        cfg = dc.load_config()
+        accounts = cfg.get("accounts") or []
+        target = next((a for a in accounts if a.get("name") == name), None)
+        if not target:
+            return 404, {"ok": False, "error": f"找不到豆包账号「{name}」"}
+        target["enabled"] = enabled
+        dc.save_config(cfg)
+    return 200, {"ok": True, "name": name, "enabled": enabled,
+                 "message": f"已{'启用' if enabled else '停用'}账号「{name}」"}
+
+
+def save_schedule(body: dict) -> tuple[int, dict]:
+    """保存豆包自动签到时间点（HH:MM 列表，支持空列表暂停自动签到），wbdaily 下一轮轮询即生效无需重启。"""
+    dc = load_dc()
+    if dc is None:
+        return 503, {"ok": False, "error": "豆包子系统不可用"}
+    body = body or {}
+    raw = body.get("times")
+    if not isinstance(raw, list):
+        return 400, {"ok": False, "error": "times 必须是时间点字符串数组，如 ['09:05', '15:05']"}
+    clean = []
+    for item in raw:
+        s = str(item or "").strip()
+        m = re.fullmatch(r"(\d{1,2}):(\d{2})", s)
+        if not m:
+            return 400, {"ok": False, "error": f"时间点格式不正确：「{s}」，请用 HH:MM（如 09:30）"}
+        h, mi = int(m.group(1)), int(m.group(2))
+        if not (0 <= h <= 23 and 0 <= mi <= 59):
+            return 400, {"ok": False, "error": f"时间点超出范围：「{s}」（小时 0-23，分钟 0-59）"}
+        t = f"{h:02d}:{mi:02d}"
+        if t not in clean:
+            clean.append(t)
+    clean.sort()
+    if len(clean) > 16:
+        return 400, {"ok": False, "error": "每天自动签到时间点最多 16 个（过多频繁请求易触发风控）"}
+    with _config_file_lock(Path(dc.home_dir())):
+        cfg = dc.load_config()
+        cfg.setdefault("settings", {})["schedule_times"] = clean
+        dc.save_config(cfg)
+    return 200, {"ok": True, "schedule_times": clean, "next_run": _next_run_info(dc),
+                 "message": (f"已保存 {len(clean)} 个自动签到时间点，约 10 秒内自动生效" if clean else "已暂停豆包自动签到（定时不再执行）")}
+
+
+def read_logs(lines: int = 80) -> dict:
+    n = max(1, min(int(lines or 80), 300))
+    result = {}
+    log_dir = doubao_home() / "logs"
+    for fn in ("checkin.log", "cron.log", "scheduler.log"):
+        p = log_dir / fn
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+            rows = text.splitlines()[-n:]
+        except OSError:
+            rows = []
+        result[fn] = [sanitize(r)[:300] for r in rows]
+    return {"ok": True, "logs": result}
+
+
+def main_cli(argv=None) -> int:
+    """供 WorkBuddy scheduler.py 以独立子进程调用（不经 workbuddy_daily.py，不碰 WB token）。"""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if "--run-scheduled" in args:
+        code, res = run_checkin({"timeout": 480})
+        out = res.get("out") or ""
+        if out:
+            print(out, flush=True)
+        if code == 409 or res.get("code") == 409:
+            print("ℹ️ 已有豆包签到任务在执行，本轮跳过（跨进程锁保护）", flush=True)
+            return 0
+        print(res.get("message") or res.get("error") or "", flush=True)
+        return 0 if (code == 200 and res.get("ok")) else 1
+    print("用法: python doubao_bridge.py --run-scheduled", flush=True)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main_cli())

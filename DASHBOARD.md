@@ -1,6 +1,6 @@
-# 📊 WorkBuddy 签到看板
+# 📊 AI 签到台 · Web 控制台
 
-> 多账号 WorkBuddy 签到管理台：总览、账号详情、积分趋势、套餐明细、签到活动、成长任务、运行记录与日志一屏掌握。
+> WorkBuddy × 豆包 多平台签到管理台：双平台总览、账号详情、积分趋势、套餐明细、签到活动、成长任务、豆包多账号签到与日历统计、排程与日志一屏掌握。
 >
 > 前端使用 **Vue 3 + Element Plus + Chart.js**（全部本地依赖，不依赖外网 CDN），后端为 Python 标准库 HTTP 服务，另附轻量调度器 `scheduler.py`。
 
@@ -14,7 +14,8 @@
 
 ## ✨ 功能
 
-- **侧边栏多视图**：总览 / 各账号详情 / **操作中心** / 运行记录 / 排程与日志 / 设置，账号信息与全局信息分离
+- **侧边栏多视图**：总览（双平台）/ WorkBuddy 各账号详情 / 豆包账号与统计 / 操作中心 / 运行记录 / 排程与日志 / 设置
+- **豆包签到模块（v2.0）**：内置 `doubao_core.py`；支持扫码/手机号/Cookie 添加、重命名、启用/停用开关、单号重新登录、二次确认手动签到、30 天日历与 14 天趋势、Cookie 滑动续期自动捕获与登录失效红标告警、页面直接编辑自动签到时间点（POST `/api/doubao/schedule`，即时生效）
 - **账号昵称**：账号优先显示 WorkBuddy 登录令牌里的昵称（`nickname` 声明），手机号作为副标识保留（历史记录也会自动补齐昵称）
 - **总览**：账号总数、剩余积分合计、今日签到进度、最高签到连签；账号概览表（等级、积分、今日签到、连签、累计签到、能量、状态）；总积分趋势；下次排程；最近运行
 - **账号详情**：KPI、积分趋势（全部 / 7 天 / 3 天 / 24 小时）、积分套餐进度与到期提醒、签到活动明细、成长任务环形进度与未完成任务、该账号运行记录；显示 Token 到期时间与凭据状态，提供「重新扫码登录」「删除账号」
@@ -34,7 +35,9 @@
 | `dashboard.html` | 单文件前端应用（Vue 3 + Element Plus + Chart.js 组件化界面） |
 | `assets/vendor/` | 前端依赖本地副本：Vue 3、Element Plus（JS/CSS/中文语言包/暗色变量）、Chart.js |
 | `assets/dashboard*.png` | 文档截图（演示数据） |
-| `scheduler.py` | 轻量调度器（替代 Termux 上不可用的 crond），带任务超时看门狗 |
+| `scheduler.py` | 轻量统一调度器（替代 Termux 上不可用的 crond），带任务超时看门狗，支持豆包动态时间点 |
+| `doubao_bridge.py` | 豆包看板接口桥（登录、账号 CRUD/启停/改名、排程读写、统计聚合、调用豆包子进程） |
+| `doubao_core.py` | 内置豆包签到核心（只读 detail、每日最多一次领取、账本、上游滑动续期 Cookie 捕获） |
 | `tests/test_dashboard_server.py` | 看板后端单元测试 |
 | `tests/test_scheduler.py` | 调度器单元测试 |
 
@@ -49,7 +52,7 @@
 ### 2. 启动看板
 
 ```bash
-cd WorkBuddy-Daily
+cd ai-checkin
 WORKBUDDY_STATE_DIR=$PWD/state python3 dashboard_server.py
 ```
 
@@ -165,6 +168,19 @@ exec python3 scheduler.py >> logs/scheduler.out.log 2>&1
 - 接口返回与日志展示仍会脱敏令牌：`JWT / Bearer / token=` 替换为 `***`
 - `.gitignore` 已忽略 `state/`、`logs/`、`.env*` 与本地备份文件
 - 文档截图使用演示数据，不包含真实账号
+
+## 豆包多账号签到（v1.5.0 起整合）
+
+看板左侧「豆包签到 → 豆包多账号」（`#/doubao`）以及总览页的「豆包多账号签到」横幅整合了本机豆包子系统（`~/apps/Doubao-Checkin`）：
+
+- **添加豆包账号**：点击「添加豆包账号」打开弹窗，三种方式可选：
+  - **扫码登录（默认）**：自动生成豆包官方二维码并每 2 秒轮询状态，过期前自动换码（最多 4 次）；用手机按页面提示扫码确认后自动获取会话 Cookie、只读校验并保存。passport token 只保存在服务端内存，不下发前端；回跳地址严格限制 `doubao.com` 域名。
+  - **手机号登录**：输入 11 位手机号 → 「获取验证码」→ 输入短信验证码 → 「登录并添加」。服务端强制同一手机号 60 秒限发一次、在途并发锁；按官方 passport `mix_mode`（XOR-5 hex）编码请求，绝不自动重试发码；若遇滑块/二次安全验证，界面如实提示改用「扫码登录」。
+  - **Cookie 导入（兜底）**：手动填备注名与 Cookie 导入，与豆包 CLI `add` 相同的只读校验。
+- **去重与命名**：同一账号（按 `uid` 或手机号哈希 `account_key`）重复登录会原地更新 Cookie 并保留原设备 `seed`，不会重复建号；显示名不重复时自动加后缀，避免账本按 `name` 统计串号；明文手机号不写入配置文件（默认展示名为脱敏手机号或昵称/备注名）。
+- **签到与定时分工**：定时签到由 **WorkBuddy 自己的调度器 `wbdaily`（`scheduler.py`）**按 `09:05 / 09:35 / 11:05 / 15:05` 统一执行（原独立豆包调度 `doubaosched` 与独立看板 `doubaodash` 已停用；调度器直接以独立子进程调用 `doubao_bridge.py --run-scheduled`，不经过 `workbuddy_daily.py`、不碰 WorkBuddy token）；页面「立即签到」调用豆包原生 `doubao_checkin.py run`，共用同一本每日账本（已签与写失败终态自动跳过，每号每天最多一次领取请求）；「只读刷新状态」只调 `detail` 面板查询，绝不领取、不写账本。
+- **环境变量与路径**：默认豆包目录为 `~/apps/Doubao-Checkin`，可通过环境变量 `DOUBAO_CHECKIN_HOME` 指定；`DOUBAO_SMS_TYPE`（默认 `24`）可覆盖短信 `type` 参数。未安装豆包子系统时豆包页显示提示而不影响 WorkBuddy 其他功能。
+- 注意：豆包会话 Cookie 无 refresh token，失效后需重新扫码或手机号登录；所有 `/api/doubao/*` 接口均走看板统一的 CSRF 写保护与可选 `WBDASH_TOKEN` 鉴权，Cookie/token 在日志与接口中一律脱敏或不下发。
 
 ## ⚠️ 安全提示
 
