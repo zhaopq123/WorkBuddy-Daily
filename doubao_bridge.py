@@ -552,6 +552,8 @@ def build_summary() -> dict:
         ledger = dc.load_ledger(dc.today_key())
         counts = {"total": len(accounts), "done": 0, "pending": 0, "issues": 0, "no_task": 0}
         for a in accounts:
+            if a.get("enabled") is False:
+                continue
             ent = (ledger.get("accounts") or {}).get(str(a.get("name") or "")) or {}
             st = str(ent.get("status") or "unchecked")
             if st in OK_STATES:
@@ -575,6 +577,10 @@ def build_summary() -> dict:
         return {"available": True, "error": sanitize(str(exc))[:120], "counts": {"total": 0, "done": 0, "pending": 0, "issues": 0, "no_task": 0}}
 
 
+def last_at_max(ent: dict) -> str:
+    return str((ent or {}).get("last_at") or "")
+
+
 def build_overview() -> dict:
     """豆包页完整数据：本地账本状态 + 7 天历史 + 下次排程（纯本地读）。"""
     dc = load_dc()
@@ -594,26 +600,28 @@ def build_overview() -> dict:
             name = str(a.get("name") or "")
             ent = (ledger.get("accounts") or {}).get(name) or {}
             st = str(ent.get("status") or "unchecked")
-            if st in OK_STATES:
-                counts["done"] += 1
-            elif st == "no_task":
-                counts["no_task"] += 1
-            elif st in ("unchecked", "ready"):
-                counts["pending"] += 1
-            else:
-                counts["issues"] += 1
+            enabled = a.get("enabled") is not False
+            if enabled:
+                if st in OK_STATES:
+                    counts["done"] += 1
+                elif st == "no_task":
+                    counts["no_task"] += 1
+                elif st in ("unchecked", "ready"):
+                    counts["pending"] += 1
+                else:
+                    counts["issues"] += 1
             last_at = str(ent.get("last_at") or "")
             if last_at > last_run:
                 last_run = last_at
-            enabled = a.get("enabled") is not False
             # 若最近一次只读探测已确认登录失效且账本尚未记录，界面直接标红「登录失效」
             eff_st = st
             if st in ("unchecked", "ready") and a.get("last_state") == "auth_expired":
                 eff_st = "auth_expired"
+            eff_label = "已停用" if not enabled else labels.get(eff_st, eff_st)
             rows.append({
                 "name": name,
-                "status": eff_st,
-                "label": labels.get(eff_st, eff_st),
+                "status": eff_st if enabled else "disabled",
+                "label": eff_label,
                 "enabled": enabled,
                 "terminal": bool(ent.get("terminal")),
                 "attempts": ent.get("attempts", 0),

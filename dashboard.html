@@ -308,16 +308,20 @@
   .plat-metric .v { font-size: 24px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
   .plat-metric .k { font-size: 12px; color: var(--app-muted); margin-top: 4px; }
   .plat-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--app-muted); border-top: 1px dashed var(--app-border-soft); padding-top: 10px; }
-  .cal-wrap { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 7px; }
-  @media (max-width: 1100px) { .cal-wrap { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
-  .cal-cell { aspect-ratio: 1 / 1; min-height: 36px; border-radius: 7px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 10px; line-height: 1.15; cursor: default; border: 1px solid var(--app-border-soft); color: var(--app-muted); transition: transform .12s ease; }
-  .cal-cell:hover { transform: translateY(-1px); border-color: var(--app-primary); }
-  .cal-cell .d { font-weight: 600; font-size: 11px; }
-  .cal-lv0 { background: var(--el-fill-color-light); color: var(--app-muted); }
-  .cal-lv1 { background: rgba(103, 194, 58, 0.18); color: var(--el-color-success); border-color: rgba(103, 194, 58, 0.25); }
-  .cal-lv2 { background: rgba(103, 194, 58, 0.36); color: var(--el-color-success); border-color: rgba(103, 194, 58, 0.4); }
-  .cal-lv3 { background: rgba(103, 194, 58, 0.68); color: #fff; border-color: rgba(103, 194, 58, 0.7); }
-  .cal-err { background: rgba(245, 108, 108, 0.22); color: var(--el-color-danger); border-color: rgba(245, 108, 108, 0.35); }
+  .cal-wrap { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0 2px; }
+  .cal-cell { width: 32px; height: 32px; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 10.5px; font-weight: 600; cursor: default; transition: transform .12s ease, box-shadow .12s ease; font-variant-numeric: tabular-nums; }
+  .cal-cell:hover { transform: translateY(-2px); box-shadow: 0 3px 8px rgba(0,0,0,.18); outline: 1px solid var(--app-primary); }
+  .cal-lv0 { background: rgba(148, 163, 184, 0.12); color: var(--el-text-color-secondary); }
+  .cal-lv1 { background: rgba(34, 197, 94, 0.22); color: #4ade80; }
+  .cal-lv2 { background: rgba(34, 197, 94, 0.45); color: #f0fdf4; }
+  .cal-lv3 { background: rgba(34, 197, 94, 0.85); color: #fff; }
+  .cal-err { background: rgba(239, 68, 68, 0.45); color: #fff; }
+  .cal-legend { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--app-muted); }
+  .cal-legend i { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+  .db-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #94a3b8; }
+  .db-dot.ok { background: #22c55e; }
+  .db-dot.err { background: #ef4444; }
+  .ring-center { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 6px 0; }
   .bars-wrap { display: flex; align-items: flex-end; gap: 8px; height: 168px; padding: 8px 4px 0; border-bottom: 1px solid var(--app-border-soft); }
   .bar-col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; min-width: 0; }
   .bar-fill { width: 100%; max-width: 26px; border-radius: 5px 5px 0 0; background: linear-gradient(180deg, var(--app-primary) 0%, rgba(64, 158, 255, 0.45) 100%); min-height: 3px; transition: height .3s ease; }
@@ -353,6 +357,18 @@
         <button class="nav-item" :class="{ active: route.name === 'overview' }" @click="go('overview')">
           <el-icon><odometer></odometer></el-icon><span>总览（双平台）</span>
         </button>
+        <div class="nav-group-title"><span>豆包签到</span><span>{{ dbSidebarAccounts.length }}</span></div>
+        <button class="nav-item" :class="{ active: route.name === 'doubao' }" @click="go('doubao')">
+          <el-icon><coin></coin></el-icon><span class="nav-ellipsis">账号概览与管理</span>
+        </button>
+        <button v-for="r in dbSidebarAccounts" :key="r.name" class="nav-item"
+                :class="{ active: route.name === 'doubao_account' && route.dbName === r.name }"
+                :title="r.name + ' · ' + r.label"
+                @click="go('doubao_account', r.name)">
+          <el-icon><user></user></el-icon>
+          <span class="nav-ellipsis">{{ r.name }}</span>
+          <span class="nav-extra"><span class="db-dot" :class="r.enabled === false ? '' : (r.status === 'claimed' || r.status === 'already' ? 'ok' : (r.status === 'auth_expired' ? 'err' : ''))"></span></span>
+        </button>
         <div class="nav-group-title"><span>WorkBuddy 账号</span><span>{{ accounts.length }}</span></div>
         <button v-for="a in accounts" :key="a.idx" class="nav-item"
                 :class="{ active: route.name === 'account' && route.accountIdx === a.idx }"
@@ -362,14 +378,10 @@
           <span class="nav-ellipsis">{{ dispName(a) }}</span>
           <span class="nav-extra">Lv.{{ a.level === null || a.level === undefined ? '—' : a.level }}</span>
         </button>
-        <div class="nav-group-title"><span>豆包签到</span><span v-if="dbOverview && dbOverview.available && dbOverview.counts">{{ dbOverview.counts.total || 0 }}</span></div>
-        <button class="nav-item" :class="{ active: route.name === 'doubao' }" @click="go('doubao')">
-          <el-icon><coin></coin></el-icon><span>豆包账号与统计</span>
-        </button>
-        <div class="nav-group-title"><span>运维与系统</span></div>
         <button class="nav-item" :class="{ active: route.name === 'operations' }" @click="go('operations')">
-          <el-icon><operation></operation></el-icon><span>操作中心</span>
+          <el-icon><operation></operation></el-icon><span>WB 操作中心</span>
         </button>
+        <div class="nav-group-title"><span>系统与运维</span></div>
         <button class="nav-item" :class="{ active: route.name === 'history' }" @click="go('history')">
           <el-icon><tickets></tickets></el-icon><span>运行记录</span>
         </button>
@@ -422,7 +434,7 @@
           <el-tooltip content="刷新看板" placement="bottom">
             <el-button size="small" circle @click="manualRefresh"><el-icon><refresh></refresh></el-icon></el-button>
           </el-tooltip>
-          <el-button v-if="route.name === 'doubao'" size="small" type="primary" @click="openDbLogin('')">
+          <el-button v-if="route.name === 'doubao' || route.name === 'doubao_account'" size="small" type="primary" @click="openDbLogin('')">
             <el-icon><plus></plus></el-icon><span class="btn-label">添加豆包账号</span>
           </el-button>
           <el-button v-else size="small" type="primary" @click="openLoginDialog">
@@ -945,107 +957,128 @@
           </div>
         </div>
 
-        <!-- ══════════ 豆包多账号（AI 签到台 v2.0） ══════════ -->
+        <!-- ══════════ 豆包账号概览与管理（与 WorkBuddy 同框架） ══════════ -->
         <div v-if="route.name === 'doubao'">
           <el-alert v-if="dbLoadError" class="alert-list" type="error" :closable="false" show-icon :title="dbLoadError" style="margin-bottom:14px"></el-alert>
-          <el-alert v-if="dbData && dbData.available === false" class="alert-list" type="warning" :closable="false" show-icon
-                    :title="dbData.error || '豆包模块未就绪'" style="margin-bottom:14px"></el-alert>
           <el-alert v-if="dbExpiredNames.length" class="alert-list" type="error" :closable="false" show-icon style="margin-bottom:14px"
-                    :title="'检测到登录失效：' + dbExpiredNames.join('、')"
-                    description="Cookie 已过期或失效（710012001），请点击对应账号右侧「更多 → 重新登录」扫码或手机号验证更新，原备注与配置自动保留。"></el-alert>
+                    :title="'登录失效：' + dbExpiredNames.join('、')"
+                    description="Cookie 已过期或失效，请点击对应账号右侧「更多 → 重新登录」更新，原备注与配置自动保留。"></el-alert>
 
           <div class="stat-grid">
             <div class="stat-card">
-              <div><div class="stat-label">豆包账号数</div><div class="stat-value">{{ dbCounts.total }}</div><div class="stat-foot">已启用 {{ dbEnabledCount }} · 停用 {{ dbCounts.total - dbEnabledCount }}</div></div>
-              <div class="stat-icon"><el-icon><user></user></el-icon></div>
-            </div>
-            <div class="stat-card">
-              <div><div class="stat-label">今日已完成</div><div class="stat-value" style="color:var(--el-color-success)">{{ dbCounts.done }}</div><div class="stat-foot">已领取 / 今日已签</div></div>
+              <div><div class="stat-label">今日签到</div><div class="stat-value" :style="{ color: dbCounts.done > 0 ? '#4ade80' : '' }">{{ dbCounts.done }} / {{ dbEnabledCount }}</div><div class="stat-foot">启用账号完成率 {{ dbCompletePct }}%（共 {{ dbCounts.total }} 个号）</div></div>
               <div class="stat-icon"><el-icon><circle-check></circle-check></el-icon></div>
             </div>
             <div class="stat-card">
-              <div><div class="stat-label">待处理</div><div class="stat-value">{{ dbCounts.pending }}</div><div class="stat-foot">今日未签 / 未处理</div></div>
+              <div><div class="stat-label">待处理</div><div class="stat-value">{{ dbCounts.pending }}</div><div class="stat-foot">今日未签 / 未处理（不含停用）</div></div>
               <div class="stat-icon"><el-icon><timer></timer></el-icon></div>
             </div>
             <div class="stat-card">
-              <div><div class="stat-label">异常或失效</div><div class="stat-value" :style="{ color: dbCounts.issues ? 'var(--el-color-danger)' : 'inherit' }">{{ dbCounts.issues }}</div><div class="stat-foot">无签到任务 {{ dbCounts.no_task || 0 }} 个</div></div>
+              <div><div class="stat-label">异常 / 失效</div><div class="stat-value" :style="{ color: dbCounts.issues ? '#f87171' : '' }">{{ dbCounts.issues }}</div><div class="stat-foot">登录失效需重登 {{ dbExpiredNames.length }} 个</div></div>
               <div class="stat-icon"><el-icon><monitor></monitor></el-icon></div>
             </div>
-          </div>
-
-          <!-- 自动签到排程（页面可编辑，保存即生效） -->
-          <div class="panel">
-            <div class="panel-head">
-              <h3>自动签到排程</h3>
-              <span class="panel-hint">下次自动执行：{{ (dbData && dbData.next_run && dbData.next_run.at) || '—' }} · 由统一调度器执行（保存后约 10 秒内生效，无需重启）</span>
-            </div>
-            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
-              <div class="tag-list">
-                <el-tag v-for="(t, i) in dbScheduleInput" :key="t + i" closable size="default" effect="plain" @close="removeDbTime(i)">{{ t }}</el-tag>
-                <span v-if="!dbScheduleInput.length" style="font-size:12px;color:var(--el-color-warning)">未配置时间点（当前暂停自动签到）</span>
-              </div>
-              <div style="display:flex;align-items:center;gap:6px">
-                <el-input v-model="dbScheduleNew" size="small" placeholder="如 18:30" style="width:96px" maxlength="5" @keyup.enter="addDbTime"></el-input>
-                <el-button size="small" @click="addDbTime">+ 添加</el-button>
-              </div>
-              <el-button size="small" type="primary" :loading="dbScheduleSaving" @click="saveDbSchedule">保存排程</el-button>
-              <el-button size="small" text @click="resetDbScheduleDefault">恢复默认 4 时点</el-button>
-            </div>
-            <div style="font-size:12px;color:var(--app-muted);margin-top:8px">
-              提示：与 WorkBuddy 补签重叠的整 10 分钟时刻（07:10–12:50）会自动跳过以防并发，建议选非整 10 分时刻。手动「签到」按钮也会触发二次确认。
+            <div class="stat-card">
+              <div><div class="stat-label">最高连签</div><div class="stat-value">{{ dbMaxStreak }}<span class="unit">天</span></div><div class="stat-foot">累计额度最高 {{ dbMaxTotal }} 额度</div></div>
+              <div class="stat-icon"><el-icon><trophy></trophy></el-icon></div>
             </div>
           </div>
 
-          <!-- 账号管理 -->
+          <!-- 执行账号 + 操作卡片网格（与 WorkBuddy 操作中心同一组件骨架） -->
           <div class="panel">
             <div class="panel-head">
-              <h3>豆包账号管理</h3>
-              <span class="panel-hint">上游滑动续期 Cookie 自动捕获回写 · 停用账号自动跳过签到</span>
+              <h3>执行账号</h3>
+              <span class="panel-hint">选择一个账号或全部账号，再执行下方操作</span>
             </div>
-            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px">
-              <el-button size="small" type="primary" @click="openDbLogin('')"><el-icon><plus></plus></el-icon><span style="margin-left:4px">添加豆包账号</span></el-button>
-              <el-button size="small" type="success" plain :loading="dbRunning" @click="runDbCheckin('')">立即签到（全部启用账号）</el-button>
-              <el-button size="small" :loading="dbLiveLoading" @click="runDbLiveCheck('')">只读刷新状态</el-button>
-              <el-button size="small" :loading="dbLoading" @click="loadDoubao(false)">刷新列表</el-button>
-              <el-button size="small" text @click="toggleDbLogs">{{ dbLogVisible ? '收起日志' : '查看豆包日志' }}</el-button>
-            </div>
-            <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
-                      title="安全规则：先只读查任务面板，未签才领取；每个账号每天最多一次领取请求，写失败当天不再重试。定时由统一调度器按上方排程执行（原独立豆包服务已下线）。"></el-alert>
+            <el-radio-group v-model="dbOpTarget" size="default">
+              <el-radio-button value="all">全部账号</el-radio-button>
+              <el-radio-button v-for="r in dbEnabledAccounts" :key="r.name" :value="r.name">{{ r.name }}</el-radio-button>
+            </el-radio-group>
+          </div>
 
-            <el-table v-if="dbDisplayAccounts.length" :data="dbDisplayAccounts" size="small" border :row-class-name="dbRowClass">
-              <el-table-column label="启用" width="68" align="center">
+          <div class="action-group-title">常用操作</div>
+          <div class="action-grid">
+            <div class="action-card">
+              <div class="action-name"><span>手动签到</span><el-tag size="small" effect="plain">{{ dbOpScopeLabel }}</el-tag></div>
+              <div class="action-desc">先只读查任务面板，未签才领取；已签与今日已处理账号自动跳过，每个账号每天最多一次领取请求。</div>
+              <div class="action-foot">
+                <el-button size="small" type="primary" :loading="dbRunning" :disabled="dbRunning || !dbOpValid" @click="runDbCheckin(dbOpName)">
+                  <el-icon v-if="!dbRunning"><timer></timer></el-icon>执行
+                </el-button>
+              </div>
+            </div>
+            <div class="action-card">
+              <div class="action-name"><span>只读刷新状态</span><el-tag size="small" effect="plain" type="success">不领取</el-tag></div>
+              <div class="action-desc">实时查询所选账号当前签到状态、连签天数与累计额度（同时触发上游滑动续期 Cookie 捕获），只查询不领取。</div>
+              <div class="action-foot">
+                <el-button size="small" :loading="dbLiveLoading" :disabled="dbLiveLoading || !dbOpValid" @click="runDbLiveCheck(dbOpName)">
+                  <el-icon v-if="!dbLiveLoading"><refresh></refresh></el-icon>执行
+                </el-button>
+              </div>
+            </div>
+            <div class="action-card">
+              <div class="action-name"><span>添加 / 重登账号</span><el-tag size="small" effect="plain" type="info">官方登录</el-tag></div>
+              <div class="action-desc">支持抖音 APP 扫码、手机号验证码或 Cookie 导入；老账号重新登录原地更新 Cookie 并保留备注与配置。</div>
+              <div class="action-foot">
+                <el-button size="small" @click="openDbLogin('')">
+                  <el-icon><plus></plus></el-icon>添加 / 登录
+                </el-button>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel" v-if="dbLastAction" style="margin-bottom:14px">
+            <div class="panel-head">
+              <h3>最近一次操作</h3>
+              <span class="panel-hint">
+                <el-tag :type="dbLastAction.ok ? 'success' : 'warning'" size="small">{{ dbLastAction.ok ? '执行完成' : '部分异常' }}</el-tag>
+                <span>{{ dbLastAction.title }} · {{ dbLastAction.scope }} · {{ dbLastAction.time }}</span>
+              </span>
+            </div>
+            <pre class="log-view">{{ dbLastAction.output }}</pre>
+          </div>
+
+          <!-- 账号概览表格（与 WorkBuddy 账号概览同款无硬边框样式） -->
+          <div class="panel">
+            <div class="panel-head">
+              <h3>豆包账号概览</h3>
+              <span class="panel-hint">点击任意行查看该账号详情 · 下次自动签到 {{ (dbData && dbData.next_run && dbData.next_run.at) || '—' }}</span>
+            </div>
+            <el-table v-if="dbDisplayAccounts.length" :data="dbDisplayAccounts" size="small" class="clickable-table" :row-class-name="dbRowClass" @row-click="onDbRowClick" empty-text="暂无账号数据">
+              <el-table-column label="账号" min-width="150">
                 <template v-slot:default="scope">
-                  <el-switch :model-value="scope.row.enabled !== false" size="small" @change="(v) => toggleDbAccount(scope.row, v)"></el-switch>
+                  <div class="acct-cell">
+                    <span class="acct-nick">{{ scope.row.name }}</span>
+                    <span class="acct-sub">{{ cookieAgeText(scope.row) }}</span>
+                  </div>
                 </template>
               </el-table-column>
-              <el-table-column label="备注名" min-width="120" show-overflow-tooltip>
+              <el-table-column label="今日签到" width="110">
+                <template v-slot:default="scope"><el-tag size="small" :type="dbTagType(scope.row.status)">{{ scope.row.enabled === false ? '已停用' : scope.row.label }}</el-tag></template>
+              </el-table-column>
+              <el-table-column label="签到连签" width="90" align="right">
+                <template v-slot:default="scope"><span class="mono">{{ scope.row.continuous_days === null || scope.row.continuous_days === undefined ? '—' : scope.row.continuous_days + ' 天' }}</span></template>
+              </el-table-column>
+              <el-table-column label="累计额度" width="100" align="right">
+                <template v-slot:default="scope"><span class="mono">{{ scope.row.total_amount === null || scope.row.total_amount === undefined ? '—' : scope.row.total_amount }}</span></template>
+              </el-table-column>
+              <el-table-column label="今日奖励" width="90" align="right">
+                <template v-slot:default="scope"><span class="mono">{{ scope.row.reward ? '+' + scope.row.reward : '—' }}</span></template>
+              </el-table-column>
+              <el-table-column label="状态" width="90">
+                <template v-slot:default="scope"><el-tag size="small" effect="plain" :type="scope.row.enabled !== false ? 'success' : 'info'">{{ scope.row.enabled !== false ? '启用中' : '已停用' }}</el-tag></template>
+              </el-table-column>
+              <el-table-column label="最近处理" min-width="110">
+                <template v-slot:default="scope"><span class="mono" style="color:var(--app-muted)">{{ scope.row.last_at ? String(scope.row.last_at).slice(5, 16).replace('T', ' ') : '—' }}</span></template>
+              </el-table-column>
+              <el-table-column label="操作" width="190" fixed="right">
                 <template v-slot:default="scope">
-                  <div style="font-weight:600">{{ scope.row.name }}</div>
-                  <div style="font-size:11px;color:var(--app-muted)">{{ cookieAgeText(scope.row) }}</div>
-                </template>
-              </el-table-column>
-              <el-table-column label="今日状态" width="118">
-                <template v-slot:default="scope">
-                  <el-tag size="small" :type="dbTagType(scope.row.status)">{{ scope.row.label }}</el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column label="连签" width="72" align="right">
-                <template v-slot:default="scope">{{ scope.row.continuous_days === null || scope.row.continuous_days === undefined ? '—' : scope.row.continuous_days + ' 天' }}</template>
-              </el-table-column>
-              <el-table-column label="累计额度" width="88" align="right">
-                <template v-slot:default="scope">{{ scope.row.total_amount === null || scope.row.total_amount === undefined ? '—' : scope.row.total_amount }}</template>
-              </el-table-column>
-              <el-table-column label="最近处理" min-width="118" show-overflow-tooltip>
-                <template v-slot:default="scope"><span style="font-size:12px">{{ scope.row.last_at ? String(scope.row.last_at).slice(5, 16).replace('T', ' ') : '—' }}</span></template>
-              </el-table-column>
-              <el-table-column label="操作" width="205" fixed="right">
-                <template v-slot:default="scope">
-                  <el-button size="small" link type="primary" :disabled="dbRunning || scope.row.enabled === false" @click="runDbCheckin(scope.row.name)">签到</el-button>
-                  <el-button size="small" link :disabled="dbLiveLoading || scope.row.enabled === false" @click="runDbLiveCheck(scope.row.name)">查状态</el-button>
+                  <el-button size="small" link type="primary" :disabled="dbRunning || scope.row.enabled === false" @click.stop="runDbCheckin(scope.row.name)">签到</el-button>
+                  <el-button size="small" link :disabled="dbLiveLoading || scope.row.enabled === false" @click.stop="runDbLiveCheck(scope.row.name)">查状态</el-button>
                   <el-dropdown trigger="click" @command="(cmd) => onDbAction(cmd, scope.row)">
-                    <el-button size="small" link type="primary">更多 ▾</el-button>
+                    <el-button size="small" link type="primary" @click.stop>更多 ▾</el-button>
                     <template #dropdown>
                       <el-dropdown-menu>
+                        <el-dropdown-item command="toggle">{{ scope.row.enabled !== false ? '停用账号' : '启用账号' }}</el-dropdown-item>
                         <el-dropdown-item command="rename">修改备注名</el-dropdown-item>
                         <el-dropdown-item command="relogin">重新登录更新 Cookie</el-dropdown-item>
                         <el-dropdown-item command="delete" divided><span style="color:var(--el-color-danger)">删除账号</span></el-dropdown-item>
@@ -1055,51 +1088,146 @@
                 </template>
               </el-table-column>
             </el-table>
-            <el-empty v-else description="还没有豆包账号，点击上方「添加豆包账号」扫码或手机号登录" :image-size="70"></el-empty>
+            <el-empty v-else description="还没有豆包账号，点击「添加 / 登录」扫码或手机号登录" :image-size="64"></el-empty>
           </div>
 
-          <!-- 30 天日历 + 14 天趋势 -->
           <div class="two-col">
             <div class="panel">
-              <div class="panel-head"><h3>近 30 天签到日历</h3><span class="panel-hint">深色＝全部完成 · 浅色＝部分完成</span></div>
-              <div class="cal-wrap" v-if="dbCalendarCells.length">
-                <div v-for="c in dbCalendarCells" :key="c.date" class="cal-cell" :class="c.cls" :title="c.tip">
-                  <span class="d">{{ c.day }}</span>
-                  <span>{{ c.done }}/{{ c.total }}</span>
-                </div>
+              <div class="panel-head"><h3>近 14 天签到趋势</h3><span class="panel-hint">每日已完成账号数（Chart.js）</span></div>
+              <div class="chart-wrap" style="height: 236px">
+                <canvas ref="dbTrendChart"></canvas>
               </div>
-              <div v-else style="color:var(--app-muted);font-size:12px;padding:12px 0">暂无日历数据</div>
             </div>
             <div class="panel">
-              <div class="panel-head"><h3>近 14 天完成趋势</h3><span class="panel-hint">每日已完成账号数</span></div>
-              <div class="bars-wrap" v-if="dbTrendBars.length">
-                <div v-for="b in dbTrendBars" :key="b.full_date" class="bar-col" :title="b.full_date + ' 完成 ' + b.done + ' 个'">
-                  <div class="bar-fill" :style="{ height: b.pct + '%' }"></div>
-                  <div class="bar-lbl">{{ b.date }}</div>
-                </div>
+              <div class="panel-head">
+                <h3>自动签到排程</h3>
+                <span class="panel-hint">保存后约 10 秒生效 · 下次 {{ (dbData && dbData.next_run && dbData.next_run.at) || '—' }}</span>
               </div>
-              <div v-else style="color:var(--app-muted);font-size:12px;padding:12px 0">暂无趋势数据</div>
+              <div class="tag-list" style="margin-bottom:10px">
+                <el-tag v-for="(t, i) in dbScheduleInput" :key="t + i" closable size="small" effect="plain" @close="removeDbTime(i)">{{ t }}</el-tag>
+                <span v-if="!dbScheduleInput.length" style="font-size:12px;color:var(--el-color-warning)">已暂停自动签到</span>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px">
+                <el-input v-model="dbScheduleNew" size="small" placeholder="如 18:30" style="width:90px" maxlength="5" @keyup.enter="addDbTime"></el-input>
+                <el-button size="small" @click="addDbTime">添加</el-button>
+                <el-button size="small" type="primary" :loading="dbScheduleSaving" @click="saveDbSchedule">保存</el-button>
+                <el-button size="small" link @click="resetDbScheduleDefault">默认</el-button>
+                <el-button size="small" link @click="toggleDbLogs">{{ dbLogVisible ? '收起日志' : '日志' }}</el-button>
+              </div>
+              <div style="font-size:11.5px;color:var(--app-muted);line-height:1.6">由统一调度器执行，不与 WorkBuddy 并发抢资源；与 WB 补签重叠的整 10 分时刻（07:10–12:50）自动跳过。支持上游 Cookie 滑动续期自动捕获。</div>
             </div>
           </div>
 
-          <div v-if="dbLogVisible" class="panel" style="margin-bottom:0">
+          <div v-if="dbLogVisible" class="panel">
             <div class="panel-head"><h3>豆包运行日志</h3><span class="panel-hint">checkin.log（已脱敏）</span></div>
             <div v-if="dbLogLoading">加载中…</div>
             <div v-for="(lines, fname) in (dbLogs || {})" :key="fname" style="margin-bottom:10px">
               <div style="font-weight:600;font-size:12px;margin-bottom:4px">{{ fname }}</div>
-              <pre style="max-height:200px;overflow:auto;font-size:12px;white-space:pre-wrap;margin:0;padding:8px;border-radius:6px;background:var(--el-fill-color-light)">{{ (lines && lines.length) ? lines.join('\n') : '（暂无日志）' }}</pre>
+              <pre class="log-view" style="max-height:200px">{{ (lines && lines.length) ? lines.join('\n') : '（暂无日志）' }}</pre>
             </div>
           </div>
 
-          <!-- 修改备注名弹窗 -->
-          <el-dialog v-model="dbRenameVisible" title="修改豆包备注名" width="380px" append-to-body>
-            <el-input v-model="dbRenameNew" maxlength="40" placeholder="输入新的备注名" @keyup.enter="submitDbRename"></el-input>
-            <div style="font-size:12px;color:var(--app-muted);margin-top:8px">改名后历史签到日历与账本记录自动同步到新名称。</div>
-            <template #footer>
-              <el-button size="small" @click="dbRenameVisible = false">取消</el-button>
-              <el-button size="small" type="primary" :loading="dbRenameSaving" @click="submitDbRename">保存</el-button>
-            </template>
-          </el-dialog>
+          <div class="panel" style="margin-bottom:0">
+            <div class="panel-head">
+              <h3>近 30 天签到日历</h3>
+              <div class="cal-legend">少 <i class="cal-lv0"></i><i class="cal-lv1"></i><i class="cal-lv2"></i><i class="cal-lv3"></i> 多</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:24px;flex-wrap:wrap">
+              <div class="cal-wrap" style="flex:1;min-width:280px">
+                <div v-for="c in dbCalendarCells" :key="c.date" class="cal-cell" :class="c.cls" :title="c.tip">{{ c.day }}</div>
+              </div>
+              <div class="ring-center" style="min-width:140px">
+                <el-progress type="circle" :percentage="dbCompletePct" :width="92" :stroke-width="8" :color="'#22c55e'"></el-progress>
+                <div style="font-size:12px;color:var(--app-muted);margin-top:6px">今日完成率</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ══════════ 豆包单账号详情（与 WorkBuddy 账号详情同骨架） ══════════ -->
+        <div v-if="route.name === 'doubao_account'">
+          <template v-if="selectedDbAccount">
+            <div class="account-head">
+              <div class="account-head-main">
+                <div class="acct-head">
+                  <span class="acct-phone big">{{ selectedDbAccount.name }}</span>
+                  <el-tag effect="plain">豆包 · 天天领额度</el-tag>
+                  <el-tag :type="dbTagType(selectedDbAccount.status)">{{ selectedDbAccount.label }}</el-tag>
+                  <el-tag :type="selectedDbAccount.enabled !== false ? 'success' : 'info'" effect="light">{{ selectedDbAccount.enabled !== false ? '启用中' : '已停用' }}</el-tag>
+                </div>
+                <div class="acct-meta">{{ cookieAgeText(selectedDbAccount) }} · 下次自动签到 {{ (dbData && dbData.next_run && dbData.next_run.at) || '—' }} · 来源内置豆包模块</div>
+              </div>
+              <div class="acct-actions">
+                <el-button size="small" @click="openDbLogin(selectedDbAccount.name)"><el-icon><refresh></refresh></el-icon>重新登录</el-button>
+                <el-button size="small" :loading="dbRunning" :disabled="selectedDbAccount.enabled === false" type="primary" plain @click="runDbCheckin(selectedDbAccount.name)">立即签到</el-button>
+                <el-button size="small" type="danger" plain @click="askDeleteDb(selectedDbAccount)"><el-icon><delete></delete></el-icon>删除账号</el-button>
+              </div>
+            </div>
+
+            <el-alert v-if="selectedDbAccount.status === 'auth_expired'" class="alert-list" type="error" :closable="false" show-icon style="margin-bottom:14px"
+                      title="该账号登录态已失效（Cookie 过期），请点击右上角「重新登录」更新。"></el-alert>
+
+            <div class="stat-grid">
+              <div class="stat-card">
+                <div><div class="stat-label">今日签到</div><div class="stat-value" style="font-size:24px">{{ selectedDbAccount.label }}</div><div class="stat-foot">最近处理 {{ selectedDbAccount.last_at ? String(selectedDbAccount.last_at).slice(11, 19) : '—' }}</div></div>
+                <div class="stat-icon"><el-icon><circle-check></circle-check></el-icon></div>
+              </div>
+              <div class="stat-card">
+                <div><div class="stat-label">连续签到</div><div class="stat-value">{{ selectedDbAccount.continuous_days || 0 }}<span class="unit">天</span></div><div class="stat-foot">来自豆包官方任务面板</div></div>
+                <div class="stat-icon"><el-icon><trophy></trophy></el-icon></div>
+              </div>
+              <div class="stat-card">
+                <div><div class="stat-label">累计额度</div><div class="stat-value">{{ fmtNum(selectedDbAccount.total_amount || 0, 0) }}<span class="unit">额度</span></div><div class="stat-foot">天天领额度累计进度</div></div>
+                <div class="stat-icon"><el-icon><coin></coin></el-icon></div>
+              </div>
+              <div class="stat-card">
+                <div><div class="stat-label">今日奖励</div><div class="stat-value" style="color:#4ade80">{{ selectedDbAccount.reward ? '+' + selectedDbAccount.reward : '—' }}</div><div class="stat-foot">本轮签到领取奖励</div></div>
+                <div class="stat-icon"><el-icon><medal></medal></el-icon></div>
+              </div>
+            </div>
+
+            <div class="two-col">
+              <div class="panel">
+                <div class="panel-head"><h3>累计额度走势</h3><span class="panel-hint">近 14 天账本记录</span></div>
+                <div class="chart-wrap" style="height: 236px">
+                  <canvas ref="dbAcctChart"></canvas>
+                </div>
+              </div>
+              <div class="panel">
+                <div class="panel-head"><h3>账号详情与操作</h3><span class="panel-hint">原地保留历史配置</span></div>
+                <el-descriptions :column="1" border size="small" style="margin-bottom:14px">
+                  <el-descriptions-item label="启用自动签到">{{ selectedDbAccount.enabled !== false ? '已启用' : '已停用' }}</el-descriptions-item>
+                  <el-descriptions-item label="Cookie 更新时间">{{ selectedDbAccount.cookie_updated_at ? String(selectedDbAccount.cookie_updated_at).slice(0, 19).replace('T', ' ') : '—' }}</el-descriptions-item>
+                  <el-descriptions-item label="最近状态校验">{{ selectedDbAccount.last_verified_at ? String(selectedDbAccount.last_verified_at).slice(0, 19).replace('T', ' ') : '—' }}</el-descriptions-item>
+                  <el-descriptions-item label="备注信息">{{ selectedDbAccount.detail || '—' }}</el-descriptions-item>
+                </el-descriptions>
+                <div style="display:flex;flex-wrap:wrap;gap:8px">
+                  <el-button size="small" @click="toggleDbAccount(selectedDbAccount, selectedDbAccount.enabled === false)">{{ selectedDbAccount.enabled !== false ? '停用账号' : '启用账号' }}</el-button>
+                  <el-button size="small" @click="onDbAction('rename', selectedDbAccount)">修改备注名</el-button>
+                  <el-button size="small" :loading="dbLiveLoading" @click="runDbLiveCheck(selectedDbAccount.name)">只读查状态</el-button>
+                </div>
+              </div>
+            </div>
+
+            <div class="two-col" style="margin-bottom:0">
+              <div class="panel" style="margin-bottom:0">
+                <div class="panel-head"><h3>近 30 天签到日历</h3><span class="panel-hint">绿色＝已签</span></div>
+                <div class="cal-wrap">
+                  <div v-for="c in selectedDbCalendar" :key="c.date" class="cal-cell" :class="c.cls" :title="c.tip">{{ c.day }}</div>
+                </div>
+              </div>
+              <div class="panel" style="margin-bottom:0">
+                <div class="panel-head"><h3>近期签到动态</h3><span class="panel-hint">最近 7 条记录</span></div>
+                <el-timeline v-if="selectedDbTimeline.length" style="padding-left:4px">
+                  <el-timeline-item v-for="(t, i) in selectedDbTimeline" :key="i" :type="t.type" :timestamp="t.date" size="small">{{ t.text }}</el-timeline-item>
+                </el-timeline>
+                <div v-else style="font-size:12px;color:var(--app-muted)">暂无历史签到账本</div>
+              </div>
+            </div>
+          </template>
+          <el-empty v-else description="未找到该豆包账号（可能已被删除或改名）" :image-size="70">
+            <el-button size="small" type="primary" @click="go('doubao')">返回豆包账号概览</el-button>
+          </el-empty>
         </div>
 
         <!-- ══════════ 设置 ══════════ -->
@@ -1147,6 +1275,16 @@
   </div>
 
   <!-- 添加豆包账号弹窗 -->
+  <!-- 修改豆包备注名弹窗（公共区） -->
+  <el-dialog v-model="dbRenameVisible" title="修改豆包备注名" width="380px" append-to-body>
+    <el-input v-model="dbRenameNew" maxlength="40" placeholder="输入新的备注名" @keyup.enter="submitDbRename"></el-input>
+    <div style="font-size:12px;color:var(--app-muted);margin-top:8px">改名后历史签到日历与账本记录自动同步到新名称。</div>
+    <template #footer>
+      <el-button size="small" @click="dbRenameVisible = false">取消</el-button>
+      <el-button size="small" type="primary" :loading="dbRenameSaving" @click="submitDbRename">保存</el-button>
+    </template>
+  </el-dialog>
+
   <el-dialog v-model="dbLoginVisible" :title="dbLabel ? ('更新账号 Cookie · ' + dbLabel) : '添加豆包账号'" width="480px" :close-on-click-modal="false" align-center class="login-dialog">
     <div style="margin-bottom:10px">
       <div style="font-size:12px;margin-bottom:4px;color:var(--el-text-color-secondary)">备注名（可选）</div>
@@ -1429,7 +1567,11 @@
     if (h === "#/ops") return { name: "ops", accountIdx: null, openAdd: false };
     if (h === "#/operations") return { name: "operations", accountIdx: null, openAdd: false };
     if (h === "#/settings") return { name: "settings", accountIdx: null, openAdd: false };
-    if (h === "#/doubao") return { name: "doubao", accountIdx: null, openAdd: false };
+    if (h === "#/doubao") return { name: "doubao", dbName: null, accountIdx: null, openAdd: false };
+    let mDbAcc = h.match(/^#\/doubao_acc\/(.+)$/);
+    if (mDbAcc) {
+      try { return { name: "doubao_account", dbName: decodeURIComponent(mDbAcc[1]), accountIdx: null, openAdd: false }; } catch (e) {}
+    }
     if (h === "#add") return { name: "overview", accountIdx: null, openAdd: true };
     return { name: "overview", accountIdx: null, openAdd: false };
   }
@@ -1464,10 +1606,12 @@
         dbRenameOld: "",
         dbRenameNew: "",
         dbRenameSaving: false,
+        dbOpTarget: "all",
+        dbLastAction: null,
         error: "",
         overview: null,
         nowMs: Date.now(),
-        route: { name: "overview", accountIdx: null },
+        route: { name: "overview", accountIdx: null, dbName: null },
         navOpen: false,
         settings: loadSettings(),
         trendRange: "all",
@@ -1909,27 +2053,18 @@
       },
       // 页面标题
       dbOverview() { return (this.overview && this.overview.doubao) || null; },
-      dbCounts() { return (this.dbData && this.dbData.counts) || { total: 0, done: 0, pending: 0, issues: 0, no_task: 0 }; },
-      dbEnabledCount() { return (this.dbAccounts || []).filter((r) => r.enabled !== false).length; },
-      dbExpiredNames() { return (this.dbAccounts || []).filter((r) => r.status === "auth_expired" || r.label === "登录失效").map((r) => r.name); },
-      dbCalendarCells() {
-        const list = (this.dbData && this.dbData.calendar) || [];
-        return list.map((c) => {
-          const ratio = c.total > 0 ? (c.done / c.total) : 0;
-          const hasErr = Object.keys(c.items || {}).some((k) => ["auth_expired", "write_failed", "write_unknown", "no_activity"].includes(c.items[k]));
-          let cls = "cal-lv0";
-          if (c.total === 0 || c.done === 0) cls = hasErr ? "cal-err" : "cal-lv0";
-          else if (ratio >= 1) cls = "cal-lv3";
-          else if (ratio >= 0.5) cls = "cal-lv2";
-          else cls = "cal-lv1";
-          const lines = Object.keys(c.items || {}).filter((k) => c.items[k] && c.items[k] !== "none").map((k) => k + "：" + c.items[k]);
-          return { date: c.date, day: c.date.slice(8), done: c.done, total: c.total, cls: cls, tip: c.date + (lines.length ? "\n" + lines.join("\n") : "\n无签到记录") };
+      dbCounts() {
+        const all = this.dbDisplayAccounts || [];
+        const en = all.filter((r) => r.enabled !== false);
+        const c = { total: (this.dbAccounts || []).length, done: 0, pending: 0, issues: 0, no_task: 0 };
+        en.forEach((r) => {
+          const st = r.status;
+          if (st === "claimed" || st === "already") c.done += 1;
+          else if (st === "no_task") c.no_task += 1;
+          else if (st === "unchecked" || st === "ready") c.pending += 1;
+          else c.issues += 1;
         });
-      },
-      dbTrendBars() {
-        const list = (this.dbData && this.dbData.trend) || [];
-        const mx = Math.max(1, ...list.map((x) => Number(x.done) || 0));
-        return list.map((x) => ({ date: x.date, full_date: x.full_date, done: x.done || 0, pct: Math.max(3, Math.round((Number(x.done) || 0) / mx * 100)) }));
+        return c;
       },
       dbAccounts() { return (this.dbData && this.dbData.accounts) || []; },
       dbDisplayAccounts() {
@@ -1941,6 +2076,74 @@
           if (lv.total_amount !== undefined) out.total_amount = lv.total_amount;
           if (lv.msg) out.detail = lv.msg;
           return out;
+        });
+      },
+      dbEnabledCount() { return (this.dbAccounts || []).filter((r) => r.enabled !== false).length; },
+      dbEnabledAccounts() { return (this.dbDisplayAccounts || []).filter((r) => r.enabled !== false); },
+      dbCompletePct() { const t = this.dbEnabledCount; return t > 0 ? Math.round((this.dbCounts.done / t) * 100) : 0; },
+      dbMaxStreak() { return Math.max(0, ...(this.dbDisplayAccounts || []).map((r) => Number(r.continuous_days) || 0)); },
+      dbMaxTotal() { return Math.max(0, ...(this.dbDisplayAccounts || []).map((r) => Number(r.total_amount) || 0)); },
+      dbExpiredNames() { return (this.dbDisplayAccounts || []).filter((r) => r.enabled !== false && (r.status === "auth_expired" || r.label === "登录失效")).map((r) => r.name); },
+      dbSidebarAccounts() {
+        if ((this.dbDisplayAccounts || []).length) return this.dbDisplayAccounts;
+        return [];
+      },
+      dbOpName() { return this.dbOpTarget === "all" ? "" : String(this.dbOpTarget || ""); },
+      dbOpValid() {
+        if (this.dbOpTarget === "all") return this.dbEnabledCount > 0;
+        return this.dbEnabledAccounts.some((r) => r.name === this.dbOpTarget);
+      },
+      dbOpScopeLabel() { return this.dbOpTarget === "all" ? "全部启用账号" : String(this.dbOpTarget); },
+      selectedDbAccount() {
+        const nm = this.route.dbName;
+        if (!nm) return null;
+        return (this.dbDisplayAccounts || []).find((r) => r.name === nm) || null;
+      },
+      selectedDbCalendar() {
+        const acc = this.selectedDbAccount;
+        if (!acc) return [];
+        const list = (this.dbData && this.dbData.calendar) || [];
+        const labelMap = { claimed: "已领取", already: "今日已签", ready: "今日未签", no_task: "无签到任务", auth_expired: "登录失效", read_failed: "查询失败", write_failed: "领取失败", write_unknown: "结果未知", none: "无记录", unchecked: "未处理" };
+        return list.map((row) => {
+          const st = (row.items || {})[acc.name] || "none";
+          const ok = st === "claimed" || st === "already";
+          const err = ["auth_expired", "write_failed", "write_unknown", "no_activity"].includes(st);
+          const cls = ok ? "cal-lv3" : (err ? "cal-err" : "cal-lv0");
+          return { date: row.date, day: row.date.slice(8), cls: cls, tip: row.date + " · " + (labelMap[st] || st) };
+        });
+      },
+      selectedDbTimeline() {
+        const acc = this.selectedDbAccount;
+        if (!acc) return [];
+        const list = (this.dbData && this.dbData.calendar) || [];
+        const labelMap = { claimed: "已领取签到奖励", already: "已完成签到（已签/幂等）", ready: "今日未签", no_task: "无签到任务", auth_expired: "登录失效", read_failed: "查询失败", write_failed: "领取失败", write_unknown: "结果未知" };
+        const out = [];
+        list.slice().reverse().forEach((row) => {
+          const st = (row.items || {})[acc.name];
+          if (!st || st === "none") return;
+          if (out.length < 7) {
+            out.push({
+              date: row.date,
+              type: (st === "claimed" || st === "already") ? "success" : (st === "no_task" ? "info" : "danger"),
+              text: (labelMap[st] || st)
+            });
+          }
+        });
+        return out;
+      },
+      dbCalendarCells() {
+        const list = (this.dbData && this.dbData.calendar) || [];
+        const labelMap = { claimed: "已领取", already: "今日已签", ready: "今日未签", no_task: "无签到任务", auth_expired: "登录失效", read_failed: "查询失败", write_failed: "领取失败", write_unknown: "结果未知", disabled: "已停用", unchecked: "未处理" };
+        return list.map((c) => {
+          const ratio = c.total > 0 ? (c.done / c.total) : 0;
+          const hasErr = Object.keys(c.items || {}).some((k) => ["auth_expired", "write_failed", "write_unknown", "no_activity"].includes(c.items[k]));
+          let cls = "cal-lv0";
+          if (c.total === 0 || c.done === 0) cls = hasErr ? "cal-err" : "cal-lv0";
+          else if (ratio >= 1) cls = "cal-lv3";
+          else if (ratio >= 0.5) cls = "cal-lv2";
+          else cls = "cal-lv1";
+          const lines = Object.keys(c.items || {}).filter((k) => c.items[k] && c.items[k] !== "none").map((k) => k + "：" + (labelMap[c.items[k]] || c.items[k]));
+          return { date: c.date, cls: cls, tip: c.date + "（完成 " + c.done + "/" + c.total + "）" + (lines.length ? "\n" + lines.join("\n") : "\n无签到记录") };
         });
       },
       dbQrStatusText() {
@@ -1956,7 +2159,8 @@
         return "primary";
       },
       pageTitle() {
-        if (this.route.name === "doubao") return "豆包账号与统计";
+        if (this.route.name === "doubao") return "豆包账号概览与管理";
+        if (this.route.name === "doubao_account") return this.selectedDbAccount ? this.selectedDbAccount.name : "豆包账号详情";
         if (this.route.name === "account") return this.selectedAccount ? this.dispName(this.selectedAccount) : "账号详情";
         if (this.route.name === "operations") return "操作中心";
         if (this.route.name === "history") return "运行记录";
@@ -1965,7 +2169,8 @@
         return "总览";
       },
       pageSub() {
-        if (this.route.name === "doubao") return "天天领额度 · 多账号排程 · 续期与失效提醒 · 30 天签到日历";
+        if (this.route.name === "doubao") return "豆包「天天领额度」· 多账号签到与排程管理";
+        if (this.route.name === "doubao_account") return "豆包账号详情 · 签到状态 · 连签与额度走势 · 登录管理";
         if (this.route.name === "account") return "账号详情 · 积分趋势 · 套餐 · 签到 · 成长任务";
         if (this.route.name === "operations") return "手动签到、伙伴旅行领积分、抽奖等账号操作";
         if (this.route.name === "history") return "全部运行记录，可按账号、模式与状态筛选";
@@ -2026,11 +2231,13 @@
         this.navOpen = false;
         if (val === "ops") this.loadLog(true);
         if (val === "operations") this.fetchActionStatus();
-        if (val === "doubao") this.loadDoubao(true);
+        if (val === "doubao" || val === "doubao_account") this.loadDoubao(true);
         if (val !== "doubao") this.stopDbQrPolling();
         this.$nextTick(() => this.paintVisibleCharts());
       },
       "route.accountIdx"() { this.$nextTick(() => this.paintVisibleCharts()); },
+      "route.dbName"() { this.$nextTick(() => this.paintVisibleCharts()); },
+      dbData() { this.$nextTick(() => this.paintVisibleCharts()); },
       dbLoginVisible(val) {
         if (!val) {
           this.stopDbQrPolling();
@@ -2052,6 +2259,7 @@
       this.applyTheme(this.settings.theme);
       this.startTimers();
       this.loadOverview();
+      this.loadDoubao(true);
       this.resumeWechatLogin();
     },
     beforeUnmount() {
@@ -2080,11 +2288,13 @@
       // ── 路由 ──
       go(name, idx) {
         if (name === "account") location.hash = "#/account/" + idx;
+        else if (name === "doubao_account") location.hash = "#/doubao_acc/" + encodeURIComponent(idx || "");
         else location.hash = "#/" + name;
         this.navOpen = false;
       },
       applyRoute(r) {
-        this.route = { name: r.name, accountIdx: r.accountIdx };
+        this.route = { name: r.name, accountIdx: r.accountIdx, dbName: r.dbName || null };
+        if (r.name === "doubao" || r.name === "doubao_account") this.loadDoubao(true);
         if (r.openAdd) {
           this.openLoginDialog();
           try { history.replaceState(null, "", "#/overview"); } catch (e) {}
@@ -2094,6 +2304,7 @@
       },
       onHashChange() { this.applyRoute(parseRoute()); },
       onAccountRowClick(row) { this.go("account", row.idx); },
+      onDbRowClick(row) { if (row && row.name) this.go("doubao_account", row.name); },
       onHistoryPage(page) { this.histPage = page; },
       // ── 设置 ──
       saveSettings() {
@@ -2160,7 +2371,9 @@
         }
       },
       onDbAction(cmd, row) {
-        if (cmd === "rename") {
+        if (cmd === "toggle") {
+          this.toggleDbAccount(row, row.enabled === false);
+        } else if (cmd === "rename") {
           this.dbRenameOld = row.name;
           this.dbRenameNew = row.name;
           this.dbRenameVisible = true;
@@ -2186,6 +2399,9 @@
           this.dbRenameVisible = false;
           this.$message.success(data.message || "已改名");
           this.dbLiveMap = {};
+          if (this.route.name === "doubao_account" && this.route.dbName === this.dbRenameOld) {
+            location.hash = "#/doubao_acc/" + encodeURIComponent(nn);
+          }
           await this.loadDoubao(true);
         } catch (err) {
           this.$message.warning((err && err.message) || "改名失败");
@@ -2194,7 +2410,7 @@
         }
       },
       async loadDoubao(silent) {
-        if (this.dbLoading && !silent) return;
+        if (this.dbLoading) return;
         this.dbLoading = true;
         try {
           const resp = await apiFetch("/api/doubao/overview", { cache: "no-store" }, 20000);
@@ -2245,11 +2461,13 @@
           }, 310000);
           const data = await resp.json();
           const msg = data.out || data.error || data.message || "已完成";
-          this.$alert(msg, name ? ("签到结果 · " + name) : "豆包签到结果", {
-            confirmButtonText: "知道了",
-            type: (data.ok || data.code === 0) ? "success" : "warning"
-          }).catch(() => {});
+          this.dbLastAction = {
+            title: "手动签到", scope: name ? name : "全部启用账号", time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+            ok: !!(data.ok || data.code === 0), output: msg
+          };
+          this.dbLiveMap = {};
           await this.loadDoubao(true);
+          this.loadOverview(true);
         } catch (err) {
           this.$message.warning((err && err.name === "AbortError") ? "签到请求超时，请稍后点「刷新列表」查看账本" : ((err && err.message) || "签到请求失败"));
           this.loadDoubao(true);
@@ -2270,7 +2488,13 @@
           const m = Object.assign({}, this.dbLiveMap);
           (data.live || []).forEach((it) => { m[it.name] = it; });
           this.dbLiveMap = m;
-          this.$message.success("只读状态已更新（未执行领取）");
+          this.dbLastAction = {
+            title: "只读刷新状态", scope: name ? name : "全部启用账号", time: (data.checked_at || new Date().toLocaleTimeString("zh-CN", { hour12: false })),
+            ok: true,
+            output: (data.live || []).map((x) => x.name + "：" + (x.label || x.state) + (x.continuous_days !== undefined ? ("（连签 " + x.continuous_days + " 天，累计 " + x.total_amount + "）") : "")).join("\n") || "无启用账号"
+          };
+          await this.loadDoubao(true);
+          this.loadOverview(true);
         } catch (err) {
           this.$message.warning((err && err.message) ? err.message : "只读查询失败");
         } finally {
@@ -2291,6 +2515,7 @@
           const data = await resp.json();
           if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
           this.$message.success(data.message || "已删除");
+          if (this.route.name === "doubao_account" && this.route.dbName === row.name) location.hash = "#/doubao";
           this.loadDoubao(true);
           this.loadOverview(true);
         } catch (err) {
@@ -2606,10 +2831,17 @@
       },
       manualRefresh() {
         this.loadOverview();
+        if (this.route.name === "doubao" || this.route.name === "doubao_account") this.loadDoubao(false);
         if (this.route.name === "ops") this.loadLog();
       },
       async triggerQuery() {
         if (this.querying) return;
+        if (this.route.name === "doubao" || this.route.name === "doubao_account") {
+          this.loadOverview();
+          await this.loadDoubao(false);
+          this.$message.success("豆包与看板数据已刷新");
+          return;
+        }
         this.querying = true;
         try {
           const resp = await apiFetch("/api/query", {
@@ -2862,6 +3094,64 @@
       paintVisibleCharts() {
         if (this.route.name === "overview") this.paintOverviewChart();
         if (this.route.name === "account") this.paintAccountChart();
+        if (this.route.name === "doubao") this.paintDbTrendChart();
+        if (this.route.name === "doubao_account") this.paintDbAcctChart();
+      },
+      paintDbTrendChart() {
+        const el = this.$refs.dbTrendChart;
+        const list = (this.dbData && this.dbData.trend) || [];
+        if (!el || !window.Chart || !list.length) return;
+        const c = this.chartPalette();
+        paintChart("dbTrend", el, {
+          type: "bar",
+          data: {
+            labels: list.map((x) => x.date),
+            datasets: [{
+              label: "当日已完成账号数",
+              data: list.map((x) => x.done || 0),
+              backgroundColor: c.line,
+              borderRadius: 5,
+              maxBarThickness: 24
+            }]
+          },
+          options: {
+            responsive: true, maintainAspectRatio: false, animation: false,
+            plugins: { legend: { display: false }, tooltip: { backgroundColor: c.tipBg, borderColor: c.tipBorder, borderWidth: 1, titleColor: c.tipText, bodyColor: c.tipText } },
+            scales: {
+              x: { grid: { display: false }, border: { display: false }, ticks: { color: c.axis, font: { size: 11 } } },
+              y: { beginAtZero: true, suggestedMax: Math.max(1, this.dbEnabledCount || 1), ticks: { precision: 0, color: c.axis, font: { size: 11 } }, grid: { color: c.grid }, border: { display: false } }
+            }
+          }
+        });
+      },
+      paintDbAcctChart() {
+        const el = this.$refs.dbAcctChart;
+        const acc = this.selectedDbAccount;
+        if (!el || !window.Chart || !acc) return;
+        const list = (this.dbData && this.dbData.trend) || [];
+        const labels = list.map((x) => x.date);
+        const vals = list.map((x) => (x.totals && x.totals[acc.name] !== undefined && x.totals[acc.name] !== null) ? x.totals[acc.name] : null);
+        if (acc.total_amount !== null && acc.total_amount !== undefined && vals.length && vals[vals.length - 1] === null) vals[vals.length - 1] = acc.total_amount;
+        const c = this.chartPalette();
+        paintChart("dbAcct", el, {
+          type: "line",
+          data: {
+            labels: labels,
+            datasets: [{
+              label: "累计额度", data: vals,
+              borderColor: c.line, backgroundColor: c.fill, fill: true, tension: 0.3,
+              pointRadius: 3, spanGaps: true
+            }]
+          },
+          options: {
+            responsive: true, maintainAspectRatio: false, animation: false,
+            plugins: { legend: { display: false }, tooltip: { backgroundColor: c.tipBg, borderColor: c.tipBorder, borderWidth: 1, titleColor: c.tipText, bodyColor: c.tipText } },
+            scales: {
+              x: { grid: { display: false }, border: { display: false }, ticks: { color: c.axis, font: { size: 11 } } },
+              y: { grace: "10%", ticks: { color: c.axis, font: { size: 11 } }, grid: { color: c.grid }, border: { display: false } }
+            }
+          }
+        });
       },
       paintOverviewChart() {
         const el = this.$refs.overviewChart;
