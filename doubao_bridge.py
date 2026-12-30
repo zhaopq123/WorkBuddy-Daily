@@ -545,7 +545,7 @@ def build_summary() -> dict:
     """给 WorkBuddy 总览用的轻量只读摘要：只读本地配置与账本，绝不联网，失败也不影响主看板。"""
     dc = load_dc()
     if dc is None:
-        return {"available": False, "reason": "未找到豆包子系统 doubao_checkin.py"}
+        return {"available": False, "reason": "豆包内置签到模块未加载"}
     try:
         cfg = dc.load_config()
         accounts = cfg.get("accounts") or []
@@ -585,7 +585,7 @@ def build_overview() -> dict:
     """豆包页完整数据：本地账本状态 + 7 天历史 + 下次排程（纯本地读）。"""
     dc = load_dc()
     if dc is None:
-        return {"ok": False, "available": False, "error": f"未找到豆包子系统（{doubao_home()}）"}
+        return {"ok": False, "available": False, "error": f"豆包签到模块不可用（{doubao_home()}）"}
     try:
         cfg = dc.load_config()
         accounts = cfg.get("accounts") or []
@@ -634,6 +634,13 @@ def build_overview() -> dict:
                 "cookie_updated_at": a.get("cookie_updated_at") or a.get("updated_at") or a.get("added_at") or "",
                 "last_verified_at": a.get("last_verified_at") or "",
             })
+        ledger_cache = {day: ledger}
+
+        def _cached_ledger(d_key):
+            if d_key not in ledger_cache:
+                ledger_cache[d_key] = dc.load_ledger(d_key) or {}
+            return ledger_cache[d_key]
+
         history = []
         ldir = Path(dc.data_dir()) / "ledger"
         if ldir.is_dir():
@@ -662,7 +669,7 @@ def build_overview() -> dict:
         for offset in range(29, -1, -1):
             d_obj = today_dt - timedelta(days=offset)
             d_key = d_obj.strftime("%Y-%m-%d")
-            led = dc.load_ledger(d_key)
+            led = _cached_ledger(d_key)
             accs = led.get("accounts") or {}
             items = {}
             done_c = 0
@@ -681,7 +688,7 @@ def build_overview() -> dict:
         trend = []
         for row_c in cal[-14:]:
             totals = {}
-            led = dc.load_ledger(row_c["date"])
+            led = _cached_ledger(row_c["date"])
             for nm in acct_names:
                 ent = (led.get("accounts") or {}).get(nm) or {}
                 if ent.get("total_amount") is not None:
@@ -796,6 +803,7 @@ def _upsert_account(dc, cookie: str, label: str = "", account_key: str = "", for
 
     ts = beijing_now().isoformat(timespec="seconds")
     base_name = str(label or "").strip()[:40]
+    base_name = base_name.lstrip("-").strip()
     if not base_name:
         if phone_plain:
             base_name = mask_phone(phone_plain)
@@ -963,7 +971,7 @@ def qr_refresh(body: dict) -> tuple[int, dict]:
 def qr_poll(body: dict) -> tuple[int, dict]:
     dc = load_dc()
     if dc is None:
-        return 503, {"ok": False, "error": "豆包子系统不可用"}
+        return 503, {"ok": False, "error": "豆包签到模块未加载"}
     state = str((body or {}).get("state") or "").strip()
     with _STATE_LOCK:
         sess = _QR_SESSIONS.get(state)
@@ -1107,7 +1115,7 @@ def qr_poll(body: dict) -> tuple[int, dict]:
 def sms_send(body: dict) -> tuple[int, dict]:
     dc = load_dc()
     if dc is None:
-        return 503, {"ok": False, "error": "豆包子系统不可用"}
+        return 503, {"ok": False, "error": "豆包签到模块未加载"}
     body = body or {}
     mobile = str(body.get("mobile") or "").strip()
     if not valid_mobile(mobile):
@@ -1177,7 +1185,7 @@ def sms_send(body: dict) -> tuple[int, dict]:
 def sms_verify(body: dict) -> tuple[int, dict]:
     dc = load_dc()
     if dc is None:
-        return 503, {"ok": False, "error": "豆包子系统不可用"}
+        return 503, {"ok": False, "error": "豆包签到模块未加载"}
     body = body or {}
     sid = str(body.get("session_id") or "").strip()
     code = str(body.get("code") or "").strip()
@@ -1242,9 +1250,11 @@ def sms_verify(body: dict) -> tuple[int, dict]:
 def run_checkin(body: dict) -> tuple[int, dict]:
     dc = load_dc()
     if dc is None:
-        return 503, {"ok": False, "error": "豆包子系统不可用"}
+        return 503, {"ok": False, "error": "豆包签到模块未加载"}
     body = body or {}
     name = str(body.get("name") or "").strip()
+    if name.startswith("-"):
+        return 400, {"ok": False, "error": "账号备注名不能以「-」开头"}
     dry = bool(body.get("dry"))
 
     # 校验指定账号是否存在（提前给出明确报错，不空跑）
@@ -1303,7 +1313,7 @@ def live_check(body: dict) -> tuple[int, dict]:
     """只读现场查询 detail（绝不调用领取接口、不写账本）。"""
     dc = load_dc()
     if dc is None:
-        return 503, {"ok": False, "error": "豆包子系统不可用"}
+        return 503, {"ok": False, "error": "豆包签到模块未加载"}
     body = body or {}
     only_name = str(body.get("name") or "").strip()
     cfg = dc.load_config()
@@ -1371,13 +1381,15 @@ def live_check(body: dict) -> tuple[int, dict]:
 def cookie_import(body: dict) -> tuple[int, dict]:
     dc = load_dc()
     if dc is None:
-        return 503, {"ok": False, "error": "豆包子系统不可用"}
+        return 503, {"ok": False, "error": "豆包签到模块未加载"}
     body = body or {}
     name = str(body.get("name") or "").strip()
     cookie = str(body.get("cookie") or "")
     force = bool(body.get("force"))
     if not name or len(name) > 40:
         return 400, {"ok": False, "error": "账号备注名不能为空且不超过 40 字"}
+    if name.startswith("-"):
+        return 400, {"ok": False, "error": "备注名不能以「-」开头"}
     if not cookie.strip():
         return 400, {"ok": False, "error": "Cookie 不能为空"}
     res = _upsert_account(dc, cookie, label=name, explicit_name=True, force=force)
@@ -1388,7 +1400,7 @@ def cookie_import(body: dict) -> tuple[int, dict]:
 def delete_account(body: dict) -> tuple[int, dict]:
     dc = load_dc()
     if dc is None:
-        return 503, {"ok": False, "error": "豆包子系统不可用"}
+        return 503, {"ok": False, "error": "豆包签到模块未加载"}
     body = body or {}
     name = str(body.get("name") or "").strip()
     if not name:
@@ -1410,12 +1422,14 @@ def rename_account(body: dict) -> tuple[int, dict]:
     """修改账号备注名：config 原地改名 + 迁移每日账本键名（保证历史日历连续）。"""
     dc = load_dc()
     if dc is None:
-        return 503, {"ok": False, "error": "豆包子系统不可用"}
+        return 503, {"ok": False, "error": "豆包签到模块未加载"}
     body = body or {}
     old_name = str(body.get("old_name") or body.get("name") or "").strip()
     new_name = str(body.get("new_name") or "").strip()[:40]
     if not old_name or not new_name:
         return 400, {"ok": False, "error": "原名称与新备注名都不能为空"}
+    if new_name.startswith("-"):
+        return 400, {"ok": False, "error": "备注名不能以「-」开头"}
     if _RUN_LOCK.locked():
         return 409, {"ok": False, "error": "豆包签到任务正在执行，请稍后再改名"}
     with _config_file_lock(Path(dc.home_dir())):
@@ -1435,9 +1449,15 @@ def rename_account(body: dict) -> tuple[int, dict]:
                 try:
                     led = json.loads(f.read_text(encoding="utf-8"))
                     accs = led.get("accounts") if isinstance(led.get("accounts"), dict) else None
-                    if accs is not None and old_name in accs and new_name not in accs:
-                        accs[new_name] = accs.pop(old_name)
-                        f.write_text(json.dumps(led, ensure_ascii=False, indent=2), encoding="utf-8")
+                    if accs is not None and old_name in accs:
+                        # 若目标名在账本已存在记录，保留较新/更完整的一份且不丢弃旧 key 数据（转移后删旧键）
+                        if new_name not in accs:
+                            accs[new_name] = accs[old_name]
+                        del accs[old_name]
+                        tmp_f = f.with_name(f".{f.name}.{secrets.token_hex(4)}.tmp")
+                        tmp_f.write_text(json.dumps(led, ensure_ascii=False, indent=2), encoding="utf-8")
+                        os.chmod(str(tmp_f), 0o600)
+                        os.replace(str(tmp_f), str(f))
                 except (OSError, ValueError):
                     continue
     return 200, {"ok": True, "old_name": old_name, "name": new_name, "message": f"备注已改为「{new_name}」"}
@@ -1447,7 +1467,7 @@ def toggle_account(body: dict) -> tuple[int, dict]:
     """启用/停用账号：停用后定时与全部手动签到跳过该账号。"""
     dc = load_dc()
     if dc is None:
-        return 503, {"ok": False, "error": "豆包子系统不可用"}
+        return 503, {"ok": False, "error": "豆包签到模块未加载"}
     body = body or {}
     name = str(body.get("name") or "").strip()
     enabled = bool(body.get("enabled"))
@@ -1469,7 +1489,7 @@ def save_schedule(body: dict) -> tuple[int, dict]:
     """保存豆包自动签到时间点（HH:MM 列表，支持空列表暂停自动签到），wbdaily 下一轮轮询即生效无需重启。"""
     dc = load_dc()
     if dc is None:
-        return 503, {"ok": False, "error": "豆包子系统不可用"}
+        return 503, {"ok": False, "error": "豆包签到模块未加载"}
     body = body or {}
     raw = body.get("times")
     if not isinstance(raw, list):
@@ -1504,8 +1524,16 @@ def read_logs(lines: int = 80) -> dict:
     for fn in ("checkin.log", "cron.log", "scheduler.log"):
         p = log_dir / fn
         try:
-            text = p.read_text(encoding="utf-8", errors="replace")
-            rows = text.splitlines()[-n:]
+            with open(p, "rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                size = fh.tell()
+                start = max(0, size - 65536)
+                fh.seek(start)
+                raw = fh.read()
+            if start > 0:
+                cut = raw.find(b"\n")
+                raw = raw[cut + 1:] if cut >= 0 else b""
+            rows = raw.decode("utf-8", "replace").splitlines()[-n:]
         except OSError:
             rows = []
         result[fn] = [sanitize(r)[:300] for r in rows]

@@ -357,18 +357,6 @@
         <button class="nav-item" :class="{ active: route.name === 'overview' }" @click="go('overview')">
           <el-icon><odometer></odometer></el-icon><span>总览（双平台）</span>
         </button>
-        <div class="nav-group-title"><span>豆包签到</span><span>{{ dbSidebarAccounts.length }}</span></div>
-        <button class="nav-item" :class="{ active: route.name === 'doubao' }" @click="go('doubao')">
-          <el-icon><coin></coin></el-icon><span class="nav-ellipsis">账号概览与管理</span>
-        </button>
-        <button v-for="r in dbSidebarAccounts" :key="r.name" class="nav-item"
-                :class="{ active: route.name === 'doubao_account' && route.dbName === r.name }"
-                :title="r.name + ' · ' + r.label"
-                @click="go('doubao_account', r.name)">
-          <el-icon><user></user></el-icon>
-          <span class="nav-ellipsis">{{ r.name }}</span>
-          <span class="nav-extra"><span class="db-dot" :class="r.enabled === false ? '' : (r.status === 'claimed' || r.status === 'already' ? 'ok' : (r.status === 'auth_expired' ? 'err' : ''))"></span></span>
-        </button>
         <div class="nav-group-title"><span>WorkBuddy 账号</span><span>{{ accounts.length }}</span></div>
         <button v-for="a in accounts" :key="a.idx" class="nav-item"
                 :class="{ active: route.name === 'account' && route.accountIdx === a.idx }"
@@ -380,6 +368,18 @@
         </button>
         <button class="nav-item" :class="{ active: route.name === 'operations' }" @click="go('operations')">
           <el-icon><operation></operation></el-icon><span>WB 操作中心</span>
+        </button>
+        <div class="nav-group-title"><span>豆包签到</span><span>{{ dbSidebarAccounts.length }}</span></div>
+        <button class="nav-item" :class="{ active: route.name === 'doubao' }" @click="go('doubao')">
+          <el-icon><coin></coin></el-icon><span class="nav-ellipsis">账号概览与管理</span>
+        </button>
+        <button v-for="r in dbSidebarAccounts" :key="r.name" class="nav-item"
+                :class="{ active: route.name === 'doubao_account' && route.dbName === r.name }"
+                :title="r.name + ' · ' + r.label"
+                @click="go('doubao_account', r.name)">
+          <el-icon><user></user></el-icon>
+          <span class="nav-ellipsis">{{ r.name }}</span>
+          <span class="nav-extra"><span class="db-dot" :class="r.enabled === false ? '' : (r.status === 'claimed' || r.status === 'already' ? 'ok' : (r.status === 'auth_expired' ? 'err' : ''))"></span></span>
         </button>
         <div class="nav-group-title"><span>系统与运维</span></div>
         <button class="nav-item" :class="{ active: route.name === 'history' }" @click="go('history')">
@@ -399,7 +399,7 @@
           <span v-if="schedulerPid" class="mono">PID {{ schedulerPid }}</span>
         </div>
         <div class="foot-line">
-          <span>v{{ meta.version || '2.0.0' }}</span>
+          <span>v{{ meta.version || '2.1.1' }}</span>
           <span>·</span>
           <span>已运行 {{ fmtDuration(overview && overview.server_uptime_sec) }}</span>
         </div>
@@ -1261,7 +1261,7 @@
           <div class="panel" style="margin-bottom:0">
             <div class="panel-head"><h3>关于</h3></div>
             <el-descriptions :column="2" border size="small">
-              <el-descriptions-item label="版本">{{ meta.version || '2.0.0' }}</el-descriptions-item>
+              <el-descriptions-item label="版本">{{ meta.version || '2.1.1' }}</el-descriptions-item>
               <el-descriptions-item label="服务地址">{{ meta.host }}:{{ meta.port }}</el-descriptions-item>
               <el-descriptions-item label="已运行">{{ fmtDuration(overview && overview.server_uptime_sec) }}</el-descriptions-item>
               <el-descriptions-item label="数据源">state/dashboard_history.jsonl</el-descriptions-item>
@@ -1529,12 +1529,14 @@
 
   // ── 设置存取 ──────────────────────────────────
   function loadSettings() {
-    const defaults = { interval: 60, theme: "light", token: "" };
+    let sysTheme = "light";
+    try { sysTheme = (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light"; } catch (e) {}
+    const defaults = { interval: 60, theme: sysTheme, token: "" };
     try {
       const raw = JSON.parse(localStorage.getItem("wbdash.settings") || "{}");
       return {
         interval: [0, 30, 60, 120].includes(Number(raw.interval)) ? Number(raw.interval) : defaults.interval,
-        theme: raw.theme === "dark" ? "dark" : "light",
+        theme: (raw.theme === "dark" || raw.theme === "light") ? raw.theme : defaults.theme,
         token: typeof raw.token === "string" ? raw.token : ""
       };
     } catch (e) { return defaults; }
@@ -2232,7 +2234,7 @@
         if (val === "ops") this.loadLog(true);
         if (val === "operations") this.fetchActionStatus();
         if (val === "doubao" || val === "doubao_account") this.loadDoubao(true);
-        if (val !== "doubao") this.stopDbQrPolling();
+        if (val !== "doubao" && val !== "doubao_account") this.stopDbQrPolling();
         this.$nextTick(() => this.paintVisibleCharts());
       },
       "route.accountIdx"() { this.$nextTick(() => this.paintVisibleCharts()); },
@@ -2300,7 +2302,6 @@
           try { history.replaceState(null, "", "#/overview"); } catch (e) {}
         }
         if (r.name === "ops") this.$nextTick(() => this.loadLog(true));
-        if (r.name === "doubao") this.$nextTick(() => this.loadDoubao(true));
       },
       onHashChange() { this.applyRoute(parseRoute()); },
       onAccountRowClick(row) { this.go("account", row.idx); },
@@ -2337,25 +2338,33 @@
       resetDbScheduleDefault() { this.dbScheduleInput = ["09:05", "09:35", "11:05", "15:05"]; this.dbScheduleDirty = true; },
       async saveDbSchedule() {
         if (this.dbScheduleSaving) return;
+        const list = (this.dbScheduleDraft || []).map((x) => String(x || "").trim());
+        for (const t of list) {
+          if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t)) {
+            ElementPlus.ElMessage.warning("时间点格式不正确：「" + t + "」，请用 HH:MM（如 09:30）");
+            return;
+          }
+        }
         this.dbScheduleSaving = true;
         try {
-          const resp = await apiFetch("/api/doubao/schedule", {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ times: this.dbScheduleInput }), cache: "no-store"
-          }, 20000);
-          const data = await resp.json();
-          if (!data.ok) throw new Error(data.error || ("HTTP " + resp.status));
-          this.dbScheduleInput = (data.schedule_times || []).slice();
-          this.dbScheduleDirty = false;
-          this.$message.success(data.message || "排程已保存");
-          await this.loadDoubao(true);
-        } catch (err) {
-          this.$message.warning((err && err.message) || "保存排程失败");
+          const data = await apiFetch("/api/doubao/schedule", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ times: list })
+          });
+          if (data && data.ok) {
+            this.dbScheduleDraft = (data.schedule_times || []).slice();
+            ElementPlus.ElMessage.success(data.message || "排程已保存");
+            await this.loadDoubao(false);
+          } else {
+            ElementPlus.ElMessage.error((data && data.error) || "排程保存失败");
+          }
+        } catch (e) {
+          ElementPlus.ElMessage.error("排程保存失败：" + ((e && e.message) || e));
         } finally {
           this.dbScheduleSaving = false;
         }
-      },
-      async toggleDbAccount(row, val) {
+      },      async toggleDbAccount(row, val) {
         try {
           const resp = await apiFetch("/api/doubao/toggle", {
             method: "POST", headers: { "Content-Type": "application/json" },

@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -28,6 +29,7 @@ import shlex
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -170,27 +172,75 @@ def load_config() -> dict:
     p = config_path()
     if not p.exists():
         return {"accounts": [], "settings": {}}
+    last_exc = None
+    # 并发替换瞬间重试 2 次，仍失败抛普通 Exception（绝不抛 SystemExit 杀 Web 请求线程）
+    for attempt in range(3):
+        try:
+            cfg = json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(cfg, dict):
+                raise ConfigError(f"配置文件格式不对（顶层应为对象）：{p}")
+            cfg.setdefault("accounts", [])
+            cfg.setdefault("settings", {})
+            return cfg
+        except (OSError, ValueError) as exc:
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(0.05)
+    raise ConfigError(f"配置文件读取或解析失败：{p}（{last_exc}）")
+
+
+@contextlib.contextmanager
+def config_lock():
+    """跨进程配置锁（锁文件与 doubao_bridge._config_file_lock 同为 config.json.lock，互斥一致）。"""
+    lock_path = home_dir() / "config.json.lock"
+    fd = None
     try:
-        cfg = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise SystemExit(f"配置文件损坏，无法解析：{p}（{exc}）")
-    if not isinstance(cfg, dict):
-        raise SystemExit(f"配置文件格式不对（顶层应为对象）：{p}")
-    cfg.setdefault("accounts", [])
-    cfg.setdefault("settings", {})
-    return cfg
+        home_dir().mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+        if os.name != "nt":
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        if fd is not None:
+            if os.name != "nt":
+                try:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            os.close(fd)
+
+
+def update_config(mutator):
+    """在跨进程锁内执行 load -> mutator(cfg) -> save（mutator 返回 False 时不落盘），杜绝并发覆盖。"""
+    with config_lock():
+        cfg = load_config()
+        res = mutator(cfg)
+        if res is not False:
+            save_config(cfg)
+        return cfg, res
 
 
 def save_config(cfg: dict) -> None:
     p = config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".json.tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(cfg, fh, ensure_ascii=False, indent=2)
-    os.replace(tmp, p)
+    fd, tmp_name = tempfile.mkstemp(prefix=".config-", suffix=".tmp", dir=str(p.parent))
     try:
-        os.chmod(p, 0o600)
+        os.chmod(tmp_name, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh, ensure_ascii=False, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, str(p))
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    try:
+        os.chmod(str(p), 0o600)
     except OSError:
         pass
 
@@ -252,12 +302,16 @@ def seed_for(acct: dict) -> str:
 # HTTP
 # --------------------------------------------------------------------------
 
+class ConfigError(Exception):
+    """配置文件读取或解析失败（普通 Exception，避免在 Web 服务线程里抛 SystemExit 杀线程）。"""
+
+
 class ApiError(Exception):
     """网络错误 / 非 JSON 响应 / HTTP 异常。"""
 
 
-_REFRESH_LOCK = threading.Lock()
-_LAST_REFRESHED_COOKIE = ""
+# 线程本地存储：Web 多线程并发查询不同账号时，滑动续期 Cookie 绝不跨线程串号
+_TLS = threading.local()
 
 _ROLLING_COOKIE_NAMES = {
     "sessionid", "sessionid_ss", "sid_tt", "sid_guard",
@@ -298,18 +352,14 @@ def _merge_set_cookie(cookie: str, set_cookie_headers) -> str:
 
 
 def pop_refreshed_cookie() -> str:
-    """取出最近一次 _http_post 捕获到的上游滚动续期 Cookie（取出后清空）。"""
-    global _LAST_REFRESHED_COOKIE
-    with _REFRESH_LOCK:
-        val = _LAST_REFRESHED_COOKIE
-        _LAST_REFRESHED_COOKIE = ""
+    """取出当前线程最近一次请求捕获到的上游滚动续期 Cookie（取出后清空）。"""
+    val = getattr(_TLS, "refreshed_cookie", "") or ""
+    _TLS.refreshed_cookie = ""
     return val
 
 
 def _record_refreshed_cookie(value: str) -> None:
-    global _LAST_REFRESHED_COOKIE
-    with _REFRESH_LOCK:
-        _LAST_REFRESHED_COOKIE = value or ""
+    _TLS.refreshed_cookie = value or ""
 
 
 def _as_int(v, default: int = 0) -> int:
@@ -758,27 +808,26 @@ def cmd_run(args) -> int:
 
     if not args.dry:
         prune_old_ledgers()
-        # 统一回写账号活性状态与上游滚动续期 Cookie（一次原子落盘）
+        # 统一回写账号活性状态与上游滚动续期 Cookie（跨进程锁内重读最新配置再合并，绝不覆盖并发新增/开关改动）
         try:
-            latest_cfg = load_config()
-            changed = False
-            ts_now = now().isoformat(timespec="seconds")
-            for item in latest_cfg.get("accounts") or []:
-                nm = str(item.get("name") or "")
-                if nm in verified_meta and item.get("last_state") != verified_meta[nm]:
-                    item["last_state"] = verified_meta[nm]
-                    item["last_verified_at"] = ts_now
-                    changed = True
-                elif nm in verified_meta:
-                    item["last_verified_at"] = ts_now
-                    changed = True
-                if nm in refreshed_cookies and item.get("cookie") != refreshed_cookies[nm]:
-                    item["cookie"] = refreshed_cookies[nm]
-                    item["cookie_updated_at"] = ts_now
-                    item["cookie_refresh_reason"] = "上游滑动续期自动捕获"
-                    changed = True
-            if changed:
-                save_config(latest_cfg)
+            def _apply_meta(cfg_to_upd):
+                changed = False
+                ts_now = now().isoformat(timespec="seconds")
+                for item in cfg_to_upd.get("accounts") or []:
+                    nm = str(item.get("name") or "")
+                    if nm in verified_meta:
+                        if item.get("last_state") != verified_meta[nm]:
+                            item["last_state"] = verified_meta[nm]
+                            changed = True
+                        item["last_verified_at"] = ts_now
+                        changed = True
+                    if nm in refreshed_cookies and refreshed_cookies[nm] and item.get("cookie") != refreshed_cookies[nm]:
+                        item["cookie"] = refreshed_cookies[nm]
+                        item["cookie_updated_at"] = ts_now
+                        item["cookie_refresh_reason"] = "上游滑动续期自动捕获"
+                        changed = True
+                return changed
+            update_config(_apply_meta)
         except Exception:
             pass
         emit(f"汇总：{'; '.join(lines) if lines else '无账号处理'}")
@@ -984,7 +1033,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args) or 0)
+    try:
+        return int(args.func(args) or 0)
+    except ConfigError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

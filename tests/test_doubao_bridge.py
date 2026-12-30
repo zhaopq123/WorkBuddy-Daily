@@ -1013,3 +1013,146 @@ class DoubaoNewFeaturesTests(BridgeTestCase):
         self.assertEqual(30, len(ov["calendar"]))
         self.assertEqual(14, len(ov["trend"]))
         self.assertIn("schedule_times", ov)
+
+
+class FullDebugRegressionTests(BridgeTestCase):
+    """12-30 端到端 debug 修复专项回归测试。"""
+
+    def _load_builtin_core(self):
+        spec = db.importlib.util.spec_from_file_location("_dbg_core_mod", str(db.project_root() / "doubao_core.py"))
+        mod = db.importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_1_load_config_never_raises_system_exit(self):
+        import doubao_core as core_mod
+        # 测试里 DOUBAO_CHECKIN_HOME 指向 self.home，假模块 load_config 不影响内置 core 直接读路径
+        with mock.patch.dict(os.environ, {"DOUBAO_CHECKIN_HOME": str(self.home)}):
+            core_mod.set_home_dir(None)
+            p = self.home / "config.json"
+            self.home.mkdir(parents=True, exist_ok=True)
+            p.write_text("{broken json", encoding="utf-8")
+            try:
+                core_mod.load_config()
+                self.fail("should raise ConfigError")
+            except BaseException as exc:
+                self.assertFalse(isinstance(exc, SystemExit), "load_config 绝不能抛 SystemExit 杀 Web 线程")
+                self.assertIsInstance(exc, core_mod.ConfigError)
+            self.assertTrue(issubclass(core_mod.ConfigError, Exception))
+
+    def test_2_thread_local_cookie_isolation_no_cross_talk(self):
+        import threading
+        import doubao_core as core_mod
+        barrier = threading.Barrier(2)
+        got = {}
+
+        def worker(name, val):
+            core_mod._record_refreshed_cookie(val)
+            barrier.wait(timeout=5)  # 两个线程都已写入后才同时 pop
+            got[name] = core_mod.pop_refreshed_cookie()
+
+        t1 = threading.Thread(target=worker, args=("A", "sessionid=AAA"))
+        t2 = threading.Thread(target=worker, args=("B", "sessionid=BBB"))
+        t1.start(); t2.start(); t1.join(10); t2.join(10)
+        self.assertEqual({"A": "sessionid=AAA", "B": "sessionid=BBB"}, got)
+
+    def test_3_update_config_concurrent_increments_not_lost(self):
+        import threading
+        import doubao_core as core_mod
+        with mock.patch.dict(os.environ, {"DOUBAO_CHECKIN_HOME": str(self.home)}):
+            core_mod.set_home_dir(None)
+            (self.home / "config.json").write_text('{"accounts": [], "settings": {"counter": 0}}', encoding="utf-8")
+            n_threads, n_per = 8, 15
+
+            def worker():
+                for _ in range(n_per):
+                    def _inc(cfg):
+                        cfg["settings"]["counter"] = int(cfg["settings"].get("counter", 0)) + 1
+                        return True
+                    core_mod.update_config(_inc)
+
+            ts = [threading.Thread(target=worker) for _ in range(n_threads)]
+            for t in ts: t.start()
+            for t in ts: t.join(30)
+            final_cfg = core_mod.load_config()
+            self.assertEqual(n_threads * n_per, final_cfg["settings"]["counter"])
+            import stat as _st
+            self.assertEqual(0o600, _st.S_IMODE(os.stat(self.home / "config.json").st_mode))
+            leftovers = list(self.home.glob(".config-*.tmp"))
+            self.assertEqual([], leftovers)
+
+    def test_4_custom_schedule_in_retry_and_full_minutes_not_dropped(self):
+        self._save_cfg = {"accounts": [], "settings": {"schedule_times": ["09:10", "12:20", "07:00"]}}
+        (self.home / "config.json").write_text(json.dumps(self._save_cfg, ensure_ascii=False), encoding="utf-8")
+        # jobs_at 里 doubao_times() 每次动态读取最新 schedule
+        kinds_0910 = [j[0] for j in wb_sched.jobs_at(dt_mod.datetime(2026, 1, 1, 9, 10))]
+        self.assertIn("doubao", kinds_0910)
+        kinds_1220 = [j[0] for j in wb_sched.jobs_at(dt_mod.datetime(2026, 1, 1, 12, 20))]
+        self.assertIn("doubao", kinds_1220)
+        kinds_0700 = [j[0] for j in wb_sched.jobs_at(dt_mod.datetime(2026, 1, 1, 7, 0))]
+        self.assertIn("full", kinds_0700)
+        self.assertIn("doubao", kinds_0700)
+
+    def test_5_minutes_between_catch_up_math(self):
+        f = wb_sched.minutes_between
+        base = dt_mod.datetime(2026, 1, 1, 9, 4, 0)
+        self.assertEqual([dt_mod.datetime(2026, 1, 1, 9, 7, 0)], f(None, dt_mod.datetime(2026, 1, 1, 9, 7, 0)))
+        got = f(base, dt_mod.datetime(2026, 1, 1, 9, 7, 0))
+        self.assertEqual([
+            dt_mod.datetime(2026, 1, 1, 9, 5, 0),
+            dt_mod.datetime(2026, 1, 1, 9, 6, 0),
+            dt_mod.datetime(2026, 1, 1, 9, 7, 0),
+        ], got)
+        # 跨 90 分钟最多回看 10 分钟（cur-10 到 cur 共 11 个分钟点）
+        far = f(base, dt_mod.datetime(2026, 1, 1, 10, 34, 0))
+        self.assertLessEqual(len(far), 11)
+        self.assertEqual(dt_mod.datetime(2026, 1, 1, 10, 34, 0), far[-1])
+        # 时钟回拨安全处理
+        self.assertEqual([base], f(dt_mod.datetime(2026, 1, 1, 9, 10, 0), base))
+
+    def test_6_http_server_catches_system_exit_and_health_alias(self):
+        import threading, http.client, http.server
+        # 起一个临时真实 HTTP server
+        srv = ds.DashboardHTTPServer(("127.0.0.1", 0), ds.Handler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            with mock.patch.object(ds, "doubao_bridge", create=True) as mock_db:
+                mock_db.save_schedule.side_effect = SystemExit("boom systemexit")
+                body = json.dumps({"times": ["09:05"]}).encode()
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                conn.request("POST", "/api/doubao/schedule", body=body, headers={"Content-Type": "application/json"})
+                resp = conn.getresponse()
+                raw = resp.read()
+                self.assertEqual(500, resp.status)
+                parsed = json.loads(raw.decode("utf-8"))
+                self.assertFalse(parsed.get("ok", True))
+                conn.close()
+
+                conn2 = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                conn2.request("GET", "/api/health")
+                r2 = conn2.getresponse()
+                d2 = json.loads(r2.read().decode("utf-8"))
+                self.assertEqual(200, r2.status)
+                self.assertTrue(d2.get("ok"))
+                conn2.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_7_doubao_overview_ledger_cache_limits_reads(self):
+        self._save_cfg2 = {"accounts": [{"name": "读测试", "cookie": "sessionid=x", "seed": "s"}]}
+        (self.home / "config.json").write_text(json.dumps(self._save_cfg2, ensure_ascii=False), encoding="utf-8")
+        calls = []
+        orig_load = db.load_dc().load_ledger
+
+        def spy_load(d):
+            calls.append(d)
+            return orig_load(d)
+
+        with mock.patch.object(db.load_dc(), "load_ledger", side_effect=spy_load):
+            ov = db.build_overview()
+        self.assertTrue(ov.get("ok"), ov)
+        self.assertEqual(30, len(ov.get("calendar") or []))
+        self.assertLessEqual(len(calls), 30, f"load_ledger 调用次数过多（重复读）：{len(calls)}")

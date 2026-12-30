@@ -1083,7 +1083,7 @@ def build_overview():
         "busy": _workbuddy_busy(),
         "token_health": token_health(),
         "doubao": _doubao_summary_safe(),
-        "meta": {"host": HOST, "port": PORT, "version": "2.0.0", "token_auth": bool(DASH_TOKEN)},
+        "meta": {"host": HOST, "port": PORT, "version": "2.1.1", "token_auth": bool(DASH_TOKEN)},
     }
 
 
@@ -1104,6 +1104,21 @@ def _gzip_cached(path, body):
         cached = gzip.compress(body, 6)
         _GZIP_CACHE[key] = cached
     return cached
+
+
+def _log_request_exception(handler, exc):
+    """兜底记录未捕获异常（含 SystemExit 等），写 logs/server_errors.log（脱敏），便于事后追溯。"""
+    try:
+        import traceback
+        log_dir = globals().get("LOG_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+        os.makedirs(log_dir, exist_ok=True)
+        p = os.path.join(log_dir, "server_errors.log")
+        tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))[-4000:]
+        path_info = str(getattr(handler, "path", ""))[:120]
+        with open(p, "a", encoding="utf-8") as fh:
+            fh.write("[%s] %s %s\n%s\n" % (datetime.now(TZ).isoformat(timespec="seconds"), getattr(handler, "command", "?"), path_info, sanitize(tb)))
+    except Exception:
+        pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1149,7 +1164,7 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, obj, code=200):
         self._send(code, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8")
 
-    def _read_json_body(self):
+    def _read_json_body(self, max_bytes=8192):
         self._body_error = None
         raw_len = self.headers.get("Content-Length")
         if raw_len is None or str(raw_len).strip() == "":
@@ -1162,7 +1177,7 @@ class Handler(BaseHTTPRequestHandler):
         if length < 0:
             self._body_error = (400, "Content-Length 不能为负数")
             return {}
-        if length > 8192:
+        if length > max_bytes:
             self.close_connection = True
             # 有界排空已到达内核缓冲的请求体（最多 64KB），避免直接 close 产生 TCP RST 导致客户端读不到 413
             try:
@@ -1174,7 +1189,7 @@ class Handler(BaseHTTPRequestHandler):
                     to_drain -= len(chunk)
             except Exception:
                 pass
-            self._body_error = (413, "请求体过大（上限 8192 字节）")
+            self._body_error = (413, f"请求体过大（上限 {max_bytes} 字节）")
             return {}
         if length == 0:
             return {}
@@ -1192,8 +1207,8 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         return data
 
-    def _json_body_or_reply(self):
-        body = self._read_json_body()
+    def _json_body_or_reply(self, max_bytes=8192):
+        body = self._read_json_body(max_bytes=max_bytes)
         err = getattr(self, "_body_error", None)
         if err:
             self._json({"ok": False, "error": err[1]}, err[0])
@@ -1231,124 +1246,155 @@ class Handler(BaseHTTPRequestHandler):
         self._write_body(body)
 
     def do_POST(self):
-        path = urlparse(self.path).path
-        if not _write_origin_allowed(self.headers):
-            self._json({"ok": False, "error": "跨站写请求已被拦截（CSRF 防护）"}, 403)
-            return
-        if not _token_auth_ok(self.headers):
-            self._json({"ok": False, "error": "访问令牌无效或未提供（需 X-WBDash-Token）"}, 401)
-            return
-        if path == "/api/login/wechat/start":
-            code, result = wechat_login_start()
-        elif path == "/api/login/wechat/poll":
-            body = self._json_body_or_reply()
-            if body is None:
+        try:
+            path = urlparse(self.path).path
+            if not _write_origin_allowed(self.headers):
+                self._json({"ok": False, "error": "跨站写请求已被拦截（CSRF 防护）"}, 403)
                 return
-            code, result = wechat_login_poll(body.get("state"))
-        elif path == "/api/query":
-            code, result = start_action("query")
-        elif path == "/api/actions":
-            body = self._json_body_or_reply()
-            if body is None:
+            if not _token_auth_ok(self.headers):
+                self._json({"ok": False, "error": "访问令牌无效或未提供（需 X-WBDash-Token）"}, 401)
                 return
-            code, result = start_action(body.get("action"), body.get("idx"), expected_name=body.get("name"))
-        elif path.startswith("/api/doubao/"):
-            fn_name = _DOUBAO_POST_ROUTES.get(path)
-            if doubao_bridge is None:
-                code, result = 503, {"ok": False, "error": "豆包桥接模块未加载"}
-            elif not fn_name:
-                code, result = 404, {"ok": False, "error": "not found"}
-            else:
+            if path == "/api/login/wechat/start":
+                code, result = wechat_login_start()
+            elif path == "/api/login/wechat/poll":
                 body = self._json_body_or_reply()
                 if body is None:
                     return
-                code, result = getattr(doubao_bridge, fn_name)(body)
-        else:
-            self._json({"ok": False, "error": "not found"}, 404)
-            return
-        self._json(result, code)
+                code, result = wechat_login_poll(body.get("state"))
+            elif path == "/api/query":
+                code, result = start_action("query")
+            elif path == "/api/actions":
+                body = self._json_body_or_reply()
+                if body is None:
+                    return
+                code, result = start_action(body.get("action"), body.get("idx"), expected_name=body.get("name"))
+            elif path.startswith("/api/doubao/"):
+                fn_name = _DOUBAO_POST_ROUTES.get(path)
+                if doubao_bridge is None:
+                    code, result = 503, {"ok": False, "error": "豆包桥接模块未加载"}
+                elif not fn_name:
+                    code, result = 404, {"ok": False, "error": "not found"}
+                else:
+                    # 豆包 Cookie 导入可能包含较长 Cookie 串，单独放宽到 64KB；其余接口维持 8KB 安全上限
+                    body = self._json_body_or_reply(max_bytes=65536)
+                    if body is None:
+                        return
+                    code, result = getattr(doubao_bridge, fn_name)(body)
+            else:
+                self._json({"ok": False, "error": "not found"}, 404)
+                return
+            self._json(result, code)
+        except KeyboardInterrupt:
+            raise
+        except BaseException as exc:
+            _log_request_exception(self, exc)
+            try:
+                self.close_connection = True
+                self._json({"ok": False, "error": "服务内部处理异常，请查看日志（已自动恢复，可重试）"}, 500)
+            except Exception:
+                pass
 
     def do_DELETE(self):
-        parsed = urlparse(self.path)
-        path = parsed.path
-        if not _write_origin_allowed(self.headers):
-            self._json({"ok": False, "error": "跨站写请求已被拦截（CSRF 防护）"}, 403)
-            return
-        if not _token_auth_ok(self.headers):
-            self._json({"ok": False, "error": "访问令牌无效或未提供（需 X-WBDash-Token）"}, 401)
-            return
-        match = re.match(r"^/api/accounts/(\d+)$", path)
-        if match:
-            expected_name = (parse_qs(parsed.query).get("name") or [None])[0]
-            code, result = delete_account(match.group(1), expected_name=expected_name)
-            self._json(result, code)
-            return
-        self._json({"ok": False, "error": "not found"}, 404)
+        try:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            if not _write_origin_allowed(self.headers):
+                self._json({"ok": False, "error": "跨站写请求已被拦截（CSRF 防护）"}, 403)
+                return
+            if not _token_auth_ok(self.headers):
+                self._json({"ok": False, "error": "访问令牌无效或未提供（需 X-WBDash-Token）"}, 401)
+                return
+            match = re.match(r"^/api/accounts/(\d+)$", path)
+            if match:
+                expected_name = (parse_qs(parsed.query).get("name") or [None])[0]
+                code, result = delete_account(match.group(1), expected_name=expected_name)
+                self._json(result, code)
+                return
+            self._json({"ok": False, "error": "not found"}, 404)
+        except KeyboardInterrupt:
+            raise
+        except BaseException as exc:
+            _log_request_exception(self, exc)
+            try:
+                self.close_connection = True
+                self._json({"ok": False, "error": "服务内部处理异常，请查看日志（已自动恢复，可重试）"}, 500)
+            except Exception:
+                pass
 
     def do_GET(self):
-        parsed = urlparse(self.path)
-        path = parsed.path
-        if path in ("/", "/index.html", "/dashboard.html"):
-            try:
-                with open(HTML_FILE, "rb") as fh:
-                    html = fh.read()
-            except OSError:
-                self._json({"ok": False, "error": "dashboard.html not found"}, 500)
+        try:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            if path in ("/", "/index.html", "/dashboard.html"):
+                try:
+                    with open(HTML_FILE, "rb") as fh:
+                        html = fh.read()
+                except OSError:
+                    self._json({"ok": False, "error": "dashboard.html not found"}, 500)
+                    return
+                self._send(200, html, "text/html; charset=utf-8")
                 return
-            self._send(200, html, "text/html; charset=utf-8")
-            return
-        if path == "/favicon.ico":
-            self._send(204, b"", "image/x-icon")
-            return
-        if path.startswith("/assets/"):
-            self._serve_asset(path[len("/assets/"):])
-            return
-        if path.startswith("/api/") and not _token_auth_ok(self.headers):
-            self._json({"ok": False, "error": "访问令牌无效或未提供（需 X-WBDash-Token）"}, 401)
-            return
-        if path == "/api/overview":
-            try:
-                self._json(build_overview())
-            except Exception as exc:
-                self._json({"ok": False, "error": str(exc)[:200]}, 500)
-            return
-        if path == "/api/logs":
-            query = parse_qs(parsed.query)
-            name = (query.get("file") or [""])[0]
-            try:
-                lines = int((query.get("lines") or [LOG_LINES_DEFAULT])[0])
-            except ValueError:
-                lines = LOG_LINES_DEFAULT
-            result = read_log_tail(name, lines)
-            if result is None:
-                self._json({"ok": False, "error": "log file not found"}, 404)
+            if path == "/favicon.ico":
+                self._send(204, b"", "image/x-icon")
                 return
-            self._json({"ok": True, **result})
-            return
-        if path == "/api/action-status":
-            self._json(action_status())
-            return
-        if path == "/api/doubao/overview":
-            if doubao_bridge is None:
-                self._json({"ok": False, "available": False, "error": "豆包桥接模块未加载"}, 503)
-            else:
-                self._json(doubao_bridge.build_overview())
-            return
-        if path == "/api/doubao/logs":
-            query = parse_qs(parsed.query)
+            if path.startswith("/assets/"):
+                self._serve_asset(path[len("/assets/"):])
+                return
+            if path.startswith("/api/") and not _token_auth_ok(self.headers):
+                self._json({"ok": False, "error": "访问令牌无效或未提供（需 X-WBDash-Token）"}, 401)
+                return
+            if path == "/api/overview":
+                try:
+                    self._json(build_overview())
+                except Exception as exc:
+                    self._json({"ok": False, "error": str(exc)[:200]}, 500)
+                return
+            if path == "/api/logs":
+                query = parse_qs(parsed.query)
+                name = (query.get("file") or [""])[0]
+                try:
+                    lines = int((query.get("lines") or [LOG_LINES_DEFAULT])[0])
+                except ValueError:
+                    lines = LOG_LINES_DEFAULT
+                result = read_log_tail(name, lines)
+                if result is None:
+                    self._json({"ok": False, "error": "log file not found"}, 404)
+                    return
+                self._json({"ok": True, **result})
+                return
+            if path == "/api/action-status":
+                self._json(action_status())
+                return
+            if path == "/api/doubao/overview":
+                if doubao_bridge is None:
+                    self._json({"ok": False, "available": False, "error": "豆包桥接模块未加载"}, 503)
+                else:
+                    self._json(doubao_bridge.build_overview())
+                return
+            if path == "/api/doubao/logs":
+                query = parse_qs(parsed.query)
+                try:
+                    lines = int((query.get("lines") or [80])[0])
+                except ValueError:
+                    lines = 80
+                if doubao_bridge is None:
+                    self._json({"ok": False, "error": "豆包桥接模块未加载"}, 503)
+                else:
+                    self._json(doubao_bridge.read_logs(lines))
+                return
+            if path in ("/healthz", "/api/health"):
+                self._json({"ok": True, "ts": datetime.now(TZ).isoformat(timespec="seconds")})
+                return
+            self._json({"ok": False, "error": "not found"}, 404)
+        except KeyboardInterrupt:
+            raise
+        except BaseException as exc:
+            _log_request_exception(self, exc)
             try:
-                lines = int((query.get("lines") or [80])[0])
-            except ValueError:
-                lines = 80
-            if doubao_bridge is None:
-                self._json({"ok": False, "error": "豆包桥接模块未加载"}, 503)
-            else:
-                self._json(doubao_bridge.read_logs(lines))
-            return
-        if path == "/healthz":
-            self._json({"ok": True, "ts": datetime.now(TZ).isoformat(timespec="seconds")})
-            return
-        self._json({"ok": False, "error": "not found"}, 404)
+                self.close_connection = True
+                self._json({"ok": False, "error": "服务内部处理异常，请查看日志（已自动恢复，可重试）"}, 500)
+            except Exception:
+                pass
 
 
 class DashboardHTTPServer(ThreadingHTTPServer):

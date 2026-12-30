@@ -8,12 +8,15 @@ crond 服务长期处于 down 状态。因此这里自己按 10 秒轮询触发�
 crontab 中旧的 WorkBuddy 三行已于 2026-12-30 全部注释停用（crond 服务也保持 down），避免日后被拉起双跑。
 
 由 runit 托管（$PREFIX/var/service/wbdaily）：开机自启，挂了自动拉起。
-排程（2026-12-16 从原 crontab 迁移）：
-  07:00 / 12:00   全流程（run.sh）
-  23:30           夜猫子窗口全流程（run.sh）
-  07:10-12:50     每 10 分钟 --sign-retry-only（跳过 07:00 / 12:00，避免与全流程并发）
-  每小时 :05 / :25 / :45  --buddy-tick（Buddy 轻量巡检：领旅行礼物 / 开盲盒 / 重新派出）
-  09:05 / 09:35 / 11:05 / 15:05  豆包多账号签到（独立 doubao_bridge.py 子进程 + 跨进程锁；原豆包 doubaosched 已停用）
+WorkBuddy 排程：
+  07:00 / 12:00 / 23:30   全流程（run.sh）
+  07:10-12:50 每 10 分钟  --sign-retry-only（跳过整点全流程）
+  每小时 :05 / :25 / :45  --buddy-tick（Buddy 轻量巡检）
+豆包排程：
+  默认 09:05 / 09:35 / 11:05 / 15:05，可在看板「豆包签到」页随时修改（state/doubao/config.json settings.schedule_times），
+  下一轮 10 秒轮询自动生效；豆包与 WB 令牌池完全独立，设定的时间点严格触发，不做静默丢弃。
+可靠性：
+  每轮自动补算上次检查时刻到当前时刻之间跨过的所有分钟（最多回看 10 分钟），防手机休眠/调度卡顿跨分钟漏触发。
 日志：
   logs/cron.log       任务输出（与原 crontab 的 >> logs/cron.log 同路径）
   logs/scheduler.log  调度器自身日志（触发 / 跳过 / 轮转 / 异常）
@@ -111,8 +114,9 @@ def jobs_at(now):
         jobs.append(("retry", "签到补签", ["--sign-retry-only"]))
     elif now.minute in BUDDY_MINUTES:
         jobs.append(("buddy", "Buddy 巡检", ["--buddy-tick"]))
+    # 豆包有独立 Cookie/token 与跨进程执行锁，与 WB 排程互不抢占；用户在页面设定的任意时间点均严格生效
     db_times = doubao_times()
-    if hm in db_times and hm not in FULL_TIMES and hm not in RETRY_TIMES:
+    if hm in db_times:
         jobs.append(("doubao", "豆包签到", ["--doubao-run"]))
     return jobs
 
@@ -260,6 +264,23 @@ def launch(kind, label, args, running, quiet=False):
         return False
 
 
+def minutes_between(last_seen_min, cur_min, max_lookback=10):
+    """计算本次循环需要检查的分钟序列 [(datetime, ...)...]：
+    补算 (last_seen_min, cur_min] 区间内的每一分钟（最多回看 max_lookback 分钟），防休眠/卡顿跨分钟漏触发。
+    """
+    if last_seen_min is None:
+        return [cur_min]
+    if cur_min <= last_seen_min:
+        return [cur_min]
+    begin = max(last_seen_min + timedelta(minutes=1), cur_min - timedelta(minutes=max_lookback))
+    out = []
+    m = begin
+    while m <= cur_min:
+        out.append(m)
+        m += timedelta(minutes=1)
+    return out
+
+
 def main():
     os.makedirs(LOG_DIR, exist_ok=True)
     os.makedirs(STATE_DIR, exist_ok=True)
@@ -273,6 +294,7 @@ def main():
     pending = {}
     running = {}
     current_day = None
+    last_seen_min = None
     last_rotate = 0.0
     while True:
         try:
@@ -302,12 +324,15 @@ def main():
                     kill_tree(proc, kind)
                     running.pop(kind, None)
                     STARTED.pop(kind, None)
-            for kind, label, args in jobs_at(now):
-                key = "%s %02d:%02d %s" % (day, now.hour, now.minute, kind)
-                if key in done or key in pending:
-                    continue
-                pending[key] = {"kind": kind, "label": label, "args": args,
-                                "first": time.time(), "attempts": 0}
+            cur_min = now.replace(second=0, microsecond=0)
+            for m_dt in minutes_between(last_seen_min, cur_min):
+                for kind, label, args in jobs_at(m_dt):
+                    key = "%s %02d:%02d %s" % (day, m_dt.hour, m_dt.minute, kind)
+                    if key in done or key in pending:
+                        continue
+                    pending[key] = {"kind": kind, "label": label, "args": args,
+                                    "first": time.time(), "attempts": 0}
+            last_seen_min = cur_min
             for key in list(pending):
                 item = pending[key]
                 full = running.get("full")
