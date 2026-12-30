@@ -276,6 +276,50 @@ class HttpCallOfficialBrowserTests(BridgeTestCase):
         self.assertEqual("https://www.doubao.com", captured["origin"])
 
 
+class BrowserQrBridgeTests(BridgeTestCase):
+    def _enable_bridge(self):
+        cfgp = Path(db.doubao_home()) / "browser_bridge.json"
+        cfgp.parent.mkdir(parents=True, exist_ok=True)
+        cfgp.write_text(json.dumps({"url": "http://127.0.0.1:8794", "token": "test-token"}), encoding="utf-8")
+
+    def test_qr_start_delegates_to_bridge_when_configured(self):
+        self._enable_bridge()
+        with mock.patch.object(db, "_qr_bridge_call", return_value={"ok": True, "state": "a"*32, "qr": "data:image/png;base64,AAA", "expires_in": 120}) as bc, \
+             mock.patch.object(db, "_new_qr_context") as legacy:
+            code, res = db.qr_start({"label": "二号", "force": False})
+        self.assertEqual(200, code)
+        self.assertTrue(res["ok"])
+        self.assertEqual("a"*32, res["state"])
+        legacy.assert_not_called()
+        self.assertEqual("二号", bc.call_args[0][1]["label"])
+
+    def test_qr_poll_success_via_bridge_saves_and_never_returns_cookie(self):
+        self._enable_bridge()
+        fake_res = {"ok": True, "account": "二号", "message": "已添加 二号"}
+        br_resp = {
+            "ok": True, "status": "success", "cookie": "sessionid=SECRET-COOKIE-VAL; uid_tt=98765",
+            "uid": "", "label": "", "nickname": "昵称二", "force": False, "message": "ok",
+        }
+        with mock.patch.object(db, "_qr_bridge_call", return_value=br_resp), \
+             mock.patch.object(db, "_upsert_account", return_value=fake_res) as up:
+            code, res = db.qr_poll({"state": "b"*32})
+        self.assertEqual(200, code)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual("success", res["status"])
+        self.assertNotIn("SECRET-COOKIE-VAL", json.dumps(res, ensure_ascii=False))
+        kwargs = up.call_args[1]
+        self.assertEqual("uid:98765", kwargs["account_key"])
+        self.assertEqual("昵称二", kwargs["label"])
+        self.assertNotIn("cookie", {k: str(v) for k, v in res.items()}.keys())
+
+    def test_qr_poll_pending_via_bridge_passes_message(self):
+        self._enable_bridge()
+        with mock.patch.object(db, "_qr_bridge_call", return_value={"ok": True, "status": "pending", "message": "等待扫码…"}):
+            code, res = db.qr_poll({"state": "c"*32})
+        self.assertEqual(200, code)
+        self.assertEqual("pending", res["status"])
+
+
 class QrFlowTests(BridgeTestCase):
     def test_qr_start_returns_qr_image_without_leaking_token(self):
         def fake_http(opener, method, path, query=None, form=None, csrf="", timeout=20):

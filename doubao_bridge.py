@@ -438,6 +438,110 @@ def _qr_payload_from_resp(data: dict) -> dict | None:
     }
 
 
+# --------------------------------------------------------------------------
+# 官方浏览器扫码桥（Windows 无头 Edge 跑官网原版扫码，规避纯 HTTP 会话被风控 2046）
+# --------------------------------------------------------------------------
+
+OFFICIAL_HINT_TEXT = "请用「豆包 App」或「飞书 App」扫码并确认（不要用抖音 App 扫）"
+
+
+def _qr_bridge_conf() -> dict | None:
+    try:
+        cfgp = Path(doubao_home()) / "browser_bridge.json"
+        if cfgp.is_file():
+            obj = json.loads(cfgp.read_text(encoding="utf-8"))
+            if isinstance(obj, dict) and obj.get("url") and obj.get("token"):
+                return obj
+    except Exception:
+        pass
+    return None
+
+
+def _qr_bridge_call(path: str, payload: dict, timeout: float = 60.0) -> dict:
+    conf = _qr_bridge_conf()
+    if not conf:
+        raise RuntimeError("未配置浏览器扫码桥")
+    url = str(conf["url"]).rstrip("/") + path
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload or {}, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-Bridge-Token": str(conf["token"])},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read(1024 * 1024).decode("utf-8", "replace")
+    return json.loads(raw)
+
+
+def _qr_bridge_start(body: dict, is_refresh: bool = False):
+    body = body or {}
+    label = str(body.get("label") or "").strip()[:40]
+    force = bool(body.get("force"))
+    payload = {"label": label, "force": force}
+    ep = "/qr/start"
+    if is_refresh:
+        st = str(body.get("state") or "").strip()
+        if st:
+            payload["state"] = st
+        ep = "/qr/refresh"
+    try:
+        data = _qr_bridge_call(ep, payload, timeout=75.0)
+    except Exception as exc:
+        return 502, {"ok": False, "error": "连接官方扫码浏览器失败：" + sanitize(str(exc))[:100] + "，请点击「刷新二维码」重试，或改用「手机号登录」。"}
+    if data.get("ok") and data.get("qr") and data.get("state"):
+        return 200, {
+            "ok": True, "state": data["state"], "qr": data["qr"],
+            "hint": OFFICIAL_HINT_TEXT, "expires_in": int(data.get("expires_in") or 120),
+        }
+    return 502, {"ok": False, "error": str(data.get("error") or "浏览器扫码服务未返回二维码，请稍后重试")[:160]}
+
+
+def _qr_bridge_poll(state: str):
+    try:
+        data = _qr_bridge_call("/qr/poll", {"state": state}, timeout=35.0)
+    except Exception:
+        return 200, {"ok": True, "status": "pending", "message": "扫码服务连接波动，正在重试…"}
+    if not isinstance(data, dict):
+        return 200, {"ok": True, "status": "pending", "message": "正在检查扫码状态…"}
+
+    st = data.get("status")
+    if st == "success":
+        dc = load_dc()
+        cookie = str(data.get("cookie") or "")
+        if not cookie or dc is None:
+            return 200, {"ok": True, "status": "success", "message": "扫码登录成功，账号已处理"}
+        if not dc.cookie_looks_valid(cookie):
+            return 200, {"ok": False, "status": "failed", "error": "扫码登录后 Cookie 校验未通过，请重新扫码"}
+        uid = str(data.get("uid") or "").strip()
+        if not uid:
+            m = re.search(r"(?:^|;\s*)uid_tt=([^;]+)", cookie)
+            if m:
+                uid = m.group(1).strip()
+        account_key = ("uid:" + uid) if uid else ""
+        label = str(data.get("label") or data.get("nickname") or "").strip()[:40]
+        res = _upsert_account(dc, cookie, label=label, account_key=account_key, force=bool(data.get("force")))
+        if res.get("ok"):
+            return 200, {"ok": True, "status": "success", "account": res.get("account"), "message": res.get("message") or "豆包账号已添加"}
+        return 200, {"ok": False, "status": "failed", "error": res.get("error") or "保存账号未通过校验"}
+
+    if st in ("pending", "scanned"):
+        out = {"ok": True, "status": st, "message": data.get("message") or ("等待扫码…" if st == "pending" else "已扫码，请在手机上确认…")}
+        if st == "scanned":
+            out["hint"] = "已扫码，请在手机上点「确认登录」"
+        if data.get("qr") and data.get("auto_refreshed"):
+            out["qr"] = data["qr"]
+            out["auto_refreshed"] = True
+            out["expires_in"] = int(data.get("expires_in") or 60)
+            out["hint"] = OFFICIAL_HINT_TEXT
+        return 200, out
+
+    if st == "expired":
+        return 200, {"ok": True, "status": "expired", "message": data.get("message") or "二维码已过期，请点击「刷新二维码」"}
+    if st == "risk_blocked":
+        return 200, {"ok": True, "status": "risk_blocked", "message": data.get("message") or "本次扫码被官方拒绝，请刷新二维码重试或改用手机号登录"}
+    return 200, {"ok": False, "status": "failed", "error": str(data.get("error") or data.get("message") or "扫码失败，请刷新二维码重试")[:160]}
+
+
 def _passport_gen_qr(cj, opener) -> dict:
     csrf = _ensure_csrf(cj, opener)
     _, data, raw_text = _http_call(
@@ -933,6 +1037,8 @@ def _new_qr_context() -> tuple:
 
 
 def qr_start(body: dict) -> tuple[int, dict]:
+    if _qr_bridge_conf() is not None:
+        return _qr_bridge_start(body, is_refresh=False)
     dc = load_dc()
     if dc is None:
         return 503, {"ok": False, "error": f"豆包子系统未安装或未找到（{doubao_home()}）"}
@@ -960,6 +1066,8 @@ def qr_start(body: dict) -> tuple[int, dict]:
 
 
 def qr_refresh(body: dict) -> tuple[int, dict]:
+    if _qr_bridge_conf() is not None:
+        return _qr_bridge_start(body, is_refresh=True)
     state = str((body or {}).get("state") or "").strip()
     with _STATE_LOCK:
         sess = _QR_SESSIONS.get(state)
@@ -988,6 +1096,8 @@ def qr_poll(body: dict) -> tuple[int, dict]:
     if dc is None:
         return 503, {"ok": False, "error": "豆包签到模块未加载"}
     state = str((body or {}).get("state") or "").strip()
+    if _qr_bridge_conf() is not None:
+        return _qr_bridge_poll(state)
     with _STATE_LOCK:
         sess = _QR_SESSIONS.get(state)
         if not sess:
