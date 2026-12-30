@@ -180,6 +180,45 @@ def verify_rt(rt, at=""):
     return False, "", ""
 
 
+def save_login_result(result, save_file=None):
+    """原子保存登录结果（0600 权限），按手机号去重仅留最新一次，最多保留 20 条。
+
+    避免明文 AT/RT 以 0644 落盘或被无限历史记录撑大；文件结构仍为 list[dict]，向后兼容。
+    """
+    save_file = save_file or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "wb_login_result.json")
+    results = []
+    if os.path.exists(save_file):
+        try:
+            with open(save_file, encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, list):
+                results = [r for r in loaded if isinstance(r, dict)]
+        except Exception:
+            results = []
+    phone = str((result or {}).get("phone") or "")
+    if phone:
+        results = [r for r in results if str(r.get("phone") or "") != phone]
+    results.append(result)
+    results = results[-20:]
+    tmp = "%s.tmp-%d" % (save_file, os.getpid())
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(results, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        if os.name != "nt":
+            os.chmod(tmp, 0o600)
+        os.replace(tmp, save_file)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return save_file
+
+
 def main():
     print("╔══════════════════════════════════════════════╗")
     print("║ 🔐 WorkBuddy 短信验证码登录工具 (插件接口版)   ║")
@@ -258,16 +297,7 @@ def main():
 
     result = {"phone": phone, "access_token": at, "refresh_token": rt,
               "env_line": env_line, "login_at": time.strftime("%Y-%m-%d %H:%M:%S")}
-    save_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wb_login_result.json")
-    results = []
-    if os.path.exists(save_file):
-        try:
-            results = json.load(open(save_file, encoding="utf-8"))
-        except Exception:
-            results = []
-    results.append(result)
-    with open(save_file, "w", encoding="utf-8") as f:
-        json.dump(results, f, ensure_ascii=False, indent=1)
+    save_file = save_login_result(result)
     print("📁 结果已保存到: %s" % save_file)
     return 0
 

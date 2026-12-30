@@ -16,17 +16,20 @@
   POST /api/query              手动触发一次只读查询（无任务在跑时）
   POST /api/actions            执行账号操作（手动签到 / 伙伴旅行 / 抽奖 / 续期等）
   GET  /api/action-status      查询当前或最近一次操作的执行状态与输出
-  DELETE /api/accounts/<idx>   删除本地账号凭据
+  DELETE /api/accounts/<idx>   删除本地账号凭据（支持 ?name= 校验防旧页面错位误删）
 
-写接口仅用于「添加账号 / 查询 / 账号操作 / 删除账号」，仅监听局域网；任何响应与日志都不返回 token。
+写接口默认拦截跨站来源（CSRF）；可通过环境变量 WBDASH_TOKEN 开启访问令牌鉴权（X-WBDash-Token）。
+仅监听局域网使用；任何响应与日志都不返回 token。
 """
 import base64
 import gzip
 import hashlib
+import hmac
 import json
 import os
 import re
 import secrets
+import socket
 import ssl
 import subprocess
 import sys
@@ -69,6 +72,7 @@ STATIC_MIME = {
 }
 HOST = os.environ.get("WBDASH_HOST", "0.0.0.0")
 PORT = int(os.environ.get("WBDASH_PORT", "8091"))
+DASH_TOKEN = os.environ.get("WBDASH_TOKEN", "").strip()
 STARTED_AT = time.time()
 HISTORY_LIMIT = 200
 LOG_LINES_DEFAULT = 200
@@ -88,6 +92,7 @@ AUTH_PENDING_CODE = 11217
 LOGIN_SESSION_TTL = 600
 _LOGIN_SESSIONS = {}
 _LOGIN_SESSIONS_LOCK = threading.Lock()
+_LOGIN_POLL_ACTIVE = set()
 
 JWT_RE = re.compile(r"eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}")
 BEARER_RE = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{8,}")
@@ -101,6 +106,55 @@ def sanitize(text):
     value = BEARER_RE.sub(r"\1***", value)
     value = SECRET_RE.sub(r"\1***", value)
     return value
+
+
+def _host_only(value):
+    """从 Host 头或 Origin/Referer URL 提取归一化的 host[:port]（小写）。"""
+    raw = str(value or "").strip().lower()
+    if not raw:
+        return ""
+    if "://" in raw:
+        try:
+            u = urlparse(raw)
+            host = (u.hostname or "").lower()
+            if not host:
+                return ""
+            port = u.port
+            if port is None or (u.scheme == "http" and port == 80) or (u.scheme == "https" and port == 443):
+                return host
+            return "%s:%d" % (host, port)
+        except ValueError:
+            return ""
+    return raw.split("/", 1)[0]
+
+
+def _write_origin_allowed(headers):
+    """拦截浏览器跨站写请求（CSRF）：同源页面与无 Origin 的 curl/脚本放行，跨站 Origin 拒绝。"""
+    host = _host_only(headers.get("Host"))
+    sfs = str(headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if sfs == "cross-site":
+        return False
+    origin = headers.get("Origin")
+    if origin:
+        ohost = _host_only(origin)
+        if host and ohost and ohost != host:
+            return False
+    else:
+        ref = headers.get("Referer")
+        if ref:
+            rhost = _host_only(ref)
+            if host and rhost and rhost != host:
+                return False
+    return True
+
+
+def _token_auth_ok(headers):
+    """可选访问令牌校验：未配置 WBDASH_TOKEN 时保持开放；配置后需 X-WBDash-Token 匹配。"""
+    expected = str(globals().get("DASH_TOKEN") or "")
+    if not expected:
+        return True
+    got = str(headers.get("X-WBDash-Token") or "")
+    return hmac.compare_digest(got.encode("utf-8"), expected.encode("utf-8"))
 
 
 def _atomic_write(path, text, mode=0o600):
@@ -377,7 +431,11 @@ def wechat_login_start():
 
 
 def wechat_login_poll(state):
-    """轮询官方 auth/token；成功后写入令牌池并后台刷新看板数据。"""
+    """轮询官方 auth/token；成功后写入令牌池并后台刷新看板数据。
+
+    同一 state 并发请求只放行一个去打上游，其余立即返回 pending 让前端继续下轮轮询；
+    登录成功后照旧移除会话（再次查询返回 404），保持一次性会话语义。
+    """
     state = str(state or "").strip()
     if not state:
         return 400, {"ok": False, "error": "缺少登录会话标识"}
@@ -389,66 +447,74 @@ def wechat_login_poll(state):
         if now - session.get("created", 0) > LOGIN_SESSION_TTL:
             _LOGIN_SESSIONS.pop(state, None)
             return 400, {"ok": False, "error": "登录会话已过期，请重新发起扫码"}
+        if state in _LOGIN_POLL_ACTIVE:
+            return 200, {"ok": True, "status": "pending"}
+        _LOGIN_POLL_ACTIVE.add(state)
     try:
-        # 上游 auth/token 是长轮询接口（实测单次可挂 15–18 秒才返回 11217），
-        # 读超时必须明显大于这个时长，否则会被误判成网络失败。
-        resp = _wb_requests().get(
-            AUTH_TOKEN_URL, params={"state": state},
-            headers=_auth_headers(), timeout=30, verify=False)
-        payload = resp.json()
-    except Exception as exc:
-        # 上游网络抖动/超时属于可重试错误，前端会继续轮询而不是直接结束登录会话
-        return 502, {"ok": False, "retryable": True, "error": "查询登录状态失败：" + str(exc)[:100]}
-    code = payload.get("code")
-    if code == AUTH_PENDING_CODE:
-        return 200, {"ok": True, "status": "pending"}
-    if code != 0:
-        msg = str(payload.get("msg") or payload.get("message") or "登录未完成")
-        return 400, {"ok": False, "error": "登录失败：" + msg[:120]}
-    data = payload.get("data") or {}
-    at = str(data.get("accessToken") or data.get("access_token") or "").strip()
-    rt = str(data.get("refreshToken") or data.get("refresh_token") or "").strip()
-    if not at or not rt:
-        return 400, {"ok": False, "error": "登录响应缺少 Token，未保存账号"}
-    try:
-        import workbuddy_login as wb_login
-        problems = wb_login.validate_credentials(at, rt)
-        if problems:
-            return 400, {"ok": False, "error": "凭据校验未通过：" + "；".join(problems)[:160]}
-    except Exception as exc:
-        return 500, {"ok": False, "error": "凭据校验异常：" + str(exc)[:100]}
-    claims = _jwt_claims(at)
-    preferred = str(claims.get("preferred_username") or "").strip()
-    nickname = str(claims.get("nickname") or "").strip()
-    if preferred:
-        account_hint = preferred
-    else:
-        account_hint = nickname or str(claims.get("sub") or "").strip() or ("wechat-%s" % state[:8])
-    try:
-        saved = save_account_tokens(account_hint, at, rt)
-    except Exception as exc:
-        return 500, {"ok": False, "error": "保存账号失败：" + str(exc)[:120]}
-    with _LOGIN_SESSIONS_LOCK:
-        _LOGIN_SESSIONS.pop(state, None)
-    trigger_background_query()
-    account = saved.get("key") or account_hint
-    if saved.get("is_new"):
-        message = "已添加账号 %s，正在后台拉取数据…" % account
-    else:
-        message = "已更新账号 %s 的登录凭据，正在刷新数据…" % account
-    return 200, {"ok": True, "status": "success", "account": account,
-                 "is_new": bool(saved.get("is_new")), "message": message}
+        try:
+            # 上游 auth/token 是长轮询接口（实测单次可挂 15–18 秒才返回 11217），
+            # 读超时必须明显大于这个时长，否则会被误判成网络失败。
+            resp = _wb_requests().get(
+                AUTH_TOKEN_URL, params={"state": state},
+                headers=_auth_headers(), timeout=30, verify=False)
+            payload = resp.json()
+        except Exception as exc:
+            return 502, {"ok": False, "retryable": True, "error": "查询登录状态失败：" + str(exc)[:100]}
+        code = payload.get("code")
+        if code == AUTH_PENDING_CODE:
+            return 200, {"ok": True, "status": "pending"}
+        if code != 0:
+            msg = str(payload.get("msg") or payload.get("message") or "登录未完成")
+            return 400, {"ok": False, "error": "登录失败：" + msg[:120]}
+        data = payload.get("data") or {}
+        at = str(data.get("accessToken") or data.get("access_token") or "").strip()
+        rt = str(data.get("refreshToken") or data.get("refresh_token") or "").strip()
+        if not at or not rt:
+            return 400, {"ok": False, "error": "登录响应缺少 Token，未保存账号"}
+        try:
+            import workbuddy_login as wb_login
+            problems = wb_login.validate_credentials(at, rt)
+            if problems:
+                return 400, {"ok": False, "error": "凭据校验未通过：" + "；".join(problems)[:160]}
+        except Exception as exc:
+            return 500, {"ok": False, "error": "凭据校验异常：" + str(exc)[:100]}
+        claims = _jwt_claims(at)
+        preferred = str(claims.get("preferred_username") or "").strip()
+        nickname = str(claims.get("nickname") or "").strip()
+        if preferred:
+            account_hint = preferred
+        else:
+            account_hint = nickname or str(claims.get("sub") or "").strip() or ("wechat-%s" % state[:8])
+        try:
+            saved = save_account_tokens(account_hint, at, rt)
+        except Exception as exc:
+            return 500, {"ok": False, "error": "保存账号失败：" + str(exc)[:120]}
+        with _LOGIN_SESSIONS_LOCK:
+            _LOGIN_SESSIONS.pop(state, None)
+        trigger_background_query()
+        account = saved.get("key") or account_hint
+        if saved.get("is_new"):
+            message = "已添加账号 %s，正在后台拉取数据…" % account
+        else:
+            message = "已更新账号 %s 的登录凭据，正在刷新数据…" % account
+        return 200, {"ok": True, "status": "success", "account": account,
+                     "is_new": bool(saved.get("is_new")), "message": message}
+    finally:
+        with _LOGIN_SESSIONS_LOCK:
+            _LOGIN_POLL_ACTIVE.discard(state)
 
 
 def trigger_background_query():
-    """登录成功后后台跑一次只读查询，尽快把新账号数据带入看板。"""
+    """登录成功后后台跑一次只读查询：避让在跑任务，并回收子进程防止 defunct 僵尸进程。"""
+    if _workbuddy_busy():
+        return False
     try:
         run_sh = os.path.join(BASE_DIR, "run.sh")
         if not os.path.isfile(run_sh):
             return False
         os.makedirs(LOG_DIR, exist_ok=True)
         with open(os.path.join(LOG_DIR, "cron.log"), "a", encoding="utf-8") as out:
-            subprocess.Popen(
+            proc = subprocess.Popen(
                 [run_sh, "--query"],
                 cwd=BASE_DIR,
                 stdin=subprocess.DEVNULL,
@@ -456,6 +522,7 @@ def trigger_background_query():
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+        threading.Thread(target=proc.wait, daemon=True).start()
         return True
     except Exception:
         return False
@@ -500,10 +567,27 @@ _ACTION_LOCK = threading.Lock()
 _ACTION_JOB = None
 
 
+ACTION_TIMEOUTS = {
+    "full": 45 * 60,
+    "daily": 45 * 60,
+    "query": 5 * 60,
+    "refresh": 5 * 60,
+}
+ACTION_TIMEOUT_DEFAULT = 10 * 60
+
+
 def _read_action_output(limit=80):
     try:
-        with open(ACTION_LOG_FILE, encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().splitlines()
+        with open(ACTION_LOG_FILE, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            start = max(0, size - 65536)
+            fh.seek(start)
+            raw = fh.read()
+        if start > 0:
+            cut = raw.find(b"\n")
+            raw = raw[cut + 1:] if cut >= 0 else b""
+        lines = raw.decode("utf-8", "replace").splitlines()
     except OSError:
         return ""
     return "\n".join(sanitize(line)[:400] for line in lines[-limit:])
@@ -520,16 +604,47 @@ def _spawn_action_process(args):
             stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
 
 
-def _watch_action(job_id, proc):
+def _kill_action_tree(proc):
+    """超时结束看板手动操作子进程组（先杀进程组，失败回退 proc.kill）。"""
     try:
-        rc = proc.wait()
+        import signal
+        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        return
+    except Exception:
+        pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+
+def _watch_action(job_id, proc, timeout_sec=ACTION_TIMEOUT_DEFAULT):
+    """等待手动操作结束；超时强制结束进程并标记失败，避免操作中心永久 409 锁死。"""
+    timed_out = False
+    try:
+        try:
+            rc = proc.wait(timeout=timeout_sec)
+        except TypeError:
+            # 兼容不支持 timeout 关键字的自定义测试桩
+            rc = proc.wait()
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_action_tree(proc)
+        try:
+            proc.wait(timeout=10)
+        except Exception:
+            pass
+        rc = -9
     except Exception:
         rc = -1
     output = _read_action_output()
+    if timed_out:
+        output = (output + "\n" if output else "") + (
+            "⏱️ 执行超过时间上限（%d 分钟）已强制终止并释放占用" % max(1, int(timeout_sec // 60)))
     with _ACTION_LOCK:
         if _ACTION_JOB and _ACTION_JOB.get("id") == job_id:
             _ACTION_JOB.update({
-                "status": "success" if rc == 0 else "failed",
+                "status": "failed" if (timed_out or rc != 0) else "success",
                 "rc": rc, "finished": time.time(), "output": output,
             })
 
@@ -544,7 +659,7 @@ def action_status():
     return {"job": job, "busy": bool((job and job.get("status") == "running") or _workbuddy_busy())}
 
 
-def start_action(action, idx=None):
+def start_action(action, idx=None, expected_name=None):
     """后台执行看板操作（run.sh 指定参数），结果通过 /api/action-status 获取。"""
     action = str(action or "").strip().lower()
     spec = ACTION_DEFS.get(action)
@@ -564,6 +679,9 @@ def start_action(action, idx=None):
     keys = _account_keys()
     if idx is not None and idx > len(keys):
         return 404, {"ok": False, "error": "账号不存在"}
+    if expected_name is not None and str(expected_name).strip():
+        if idx is None or keys[idx - 1] != str(expected_name):
+            return 409, {"ok": False, "error": "账号列表已变化（当前序号对应的不是所选账号），请刷新看板后重试"}
     args = list(spec["args"])
     if idx is not None:
         args += ["--only", str(idx)]
@@ -577,13 +695,15 @@ def start_action(action, idx=None):
             proc = _spawn_action_process(args)
         except Exception as exc:
             return 500, {"ok": False, "error": "启动操作失败：" + str(exc)[:100]}
+        max_runtime = ACTION_TIMEOUTS.get(action, ACTION_TIMEOUT_DEFAULT)
         _ACTION_JOB = {
             "id": secrets.token_hex(4), "action": action, "label": spec["label"],
             "idx": idx, "status": "running", "pid": proc.pid,
             "started": time.time(), "finished": None, "rc": None, "output": "",
+            "max_runtime_sec": max_runtime,
         }
         job_id = _ACTION_JOB["id"]
-    threading.Thread(target=_watch_action, args=(job_id, proc), daemon=True).start()
+    threading.Thread(target=_watch_action, args=(job_id, proc, max_runtime), daemon=True).start()
     target = ("账号 " + keys[idx - 1]) if (idx and 0 < idx <= len(keys)) else "全部账号"
     with _ACTION_LOCK:
         job = dict(_ACTION_JOB) if _ACTION_JOB else None
@@ -720,7 +840,7 @@ def _remove_env_account(key):
     return True
 
 
-def delete_account(idx):
+def delete_account(idx, expected_name=None):
     """删除本地账号：令牌池、AT 文件、.env 中的对应凭据；历史记录保留。"""
     try:
         idx = int(idx)
@@ -742,6 +862,8 @@ def delete_account(idx):
         if idx < 1 or idx > len(keys):
             return 404, {"ok": False, "error": "账号不存在"}
         removed = keys[idx - 1]
+        if expected_name is not None and str(expected_name).strip() and removed != str(expected_name):
+            return 409, {"ok": False, "error": "账号列表已变化（该序号现在对应其他账号），请刷新看板后重试，未执行删除"}
         _lock_history_names(keys)
         del store[removed]
         _atomic_write(STORE_FILE, json.dumps(store, ensure_ascii=False, indent=1), 0o600)
@@ -759,25 +881,68 @@ def delete_account(idx):
                  "env_removed": env_removed, "message": message}
 
 
-def load_history():
+def _parse_history_chunk(raw, has_prefix_cut):
+    """把一段 JSONL 字节解析为 dict 列表；has_prefix_cut 为 True 时丢弃可能被截断的首行。"""
+    if has_prefix_cut:
+        cut = raw.find(b"\n")
+        raw = raw[cut + 1:] if cut >= 0 else b""
     records = []
+    for line in raw.decode("utf-8", "replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            records.append(item)
+    return records
+
+
+def load_history():
+    """读取最近 HISTORY_LIMIT 条历史：从文件尾部倒序凑够目标条数即停，结果与旧全量解析严格一致。"""
     if not os.path.isfile(HISTORY_FILE):
-        return records
+        return []
     try:
-        with open(HISTORY_FILE, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    item = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(item, dict):
-                    records.append(item)
+        size = os.path.getsize(HISTORY_FILE)
     except OSError:
-        pass
-    return records[-HISTORY_LIMIT:]
+        return []
+    if size == 0:
+        return []
+    window = 256 * 1024
+    while True:
+        with open(HISTORY_FILE, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            end_pos = fh.tell()
+            start = max(0, end_pos - window)
+            fh.seek(start)
+            raw = fh.read()
+        if start == 0:
+            records = _parse_history_chunk(raw, False)
+            return records[-HISTORY_LIMIT:]
+        cut = raw.find(b"\n")
+        tail_part = raw[cut + 1:] if cut >= 0 else b""
+        lines = tail_part.split(b"\n")
+        collected = []
+        for line in reversed(lines):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                item = json.loads(line.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if isinstance(item, dict):
+                collected.append(item)
+                if len(collected) >= HISTORY_LIMIT:
+                    collected.reverse()
+                    return collected
+        window *= 4
+        if window > max(16 * 1024 * 1024, size * 2):
+            with open(HISTORY_FILE, "rb") as fh:
+                records = _parse_history_chunk(fh.read(), False)
+            return records[-HISTORY_LIMIT:]
 
 
 def list_log_files():
@@ -847,8 +1012,10 @@ def scheduler_status():
     if pid:
         try:
             with open("/proc/%d/cmdline" % pid, "rb") as fh:
-                cmdline = fh.read().decode("utf-8", "ignore").replace("\0", " ")
-            running = "scheduler.py" in cmdline
+                raw_cmd = fh.read()
+            args = [a.decode("utf-8", "ignore") for a in raw_cmd.split(b"\0") if a]
+            is_python = bool(args) and "python" in os.path.basename(args[0]).lower()
+            running = bool(is_python and any(os.path.basename(arg) == "scheduler.py" for arg in args[1:]))
         except OSError:
             running = False
     schedule = []
@@ -884,7 +1051,7 @@ def build_overview():
         "scheduler": scheduler_status(),
         "busy": _workbuddy_busy(),
         "token_health": token_health(),
-        "meta": {"host": HOST, "port": PORT, "version": "1.3.1"},
+        "meta": {"host": HOST, "port": PORT, "version": "1.4.0", "token_auth": bool(DASH_TOKEN)},
     }
 
 
@@ -892,8 +1059,14 @@ _GZIP_CACHE = {}
 
 
 def _gzip_cached(path, body):
-    """静态资源体积较大且手机链路慢，压缩结果按 路径+大小 缓存复用。"""
-    key = (path, len(body))
+    """静态资源体积较大且手机链路慢，压缩结果按 路径+mtime+大小 缓存复用。"""
+    try:
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = (path, 0, len(body))
+    for old_key in [k for k in _GZIP_CACHE if k[0] == path and k != key]:
+        _GZIP_CACHE.pop(old_key, None)
     cached = _GZIP_CACHE.get(key)
     if cached is None:
         cached = gzip.compress(body, 6)
@@ -902,8 +1075,9 @@ def _gzip_cached(path, body):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "WBDash/1.3"
+    server_version = "WBDash/1.4"
     disable_nagle_algorithm = True
+    timeout = 30  # 单连接 socket 读写超时，防慢速客户端长期占用线程
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
@@ -925,7 +1099,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if getattr(self, "close_connection", False):
+            self.send_header("Connection", "close")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self._write_body(body)
 
@@ -940,23 +1118,60 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8")
 
     def _read_json_body(self):
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
+        self._body_error = None
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None or str(raw_len).strip() == "":
             return {}
-        if length <= 0 or length > 8192:
+        try:
+            length = int(raw_len)
+        except (TypeError, ValueError):
+            self._body_error = (400, "Content-Length 无效")
+            return {}
+        if length < 0:
+            self._body_error = (400, "Content-Length 不能为负数")
+            return {}
+        if length > 8192:
+            self.close_connection = True
+            # 有界排空已到达内核缓冲的请求体（最多 64KB），避免直接 close 产生 TCP RST 导致客户端读不到 413
+            try:
+                to_drain = min(length, 65536)
+                while to_drain > 0:
+                    chunk = self.rfile.read(min(to_drain, 8192))
+                    if not chunk:
+                        break
+                    to_drain -= len(chunk)
+            except Exception:
+                pass
+            self._body_error = (413, "请求体过大（上限 8192 字节）")
+            return {}
+        if length == 0:
             return {}
         raw = self.rfile.read(length)
+        if len(raw) < length:
+            self._body_error = (400, "请求体读取不完整")
+            return {}
         try:
             data = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
+            self._body_error = (400, "请求体不是合法 JSON")
             return {}
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            self._body_error = (400, "请求体须为 JSON 对象")
+            return {}
+        return data
+
+    def _json_body_or_reply(self):
+        body = self._read_json_body()
+        err = getattr(self, "_body_error", None)
+        if err:
+            self._json({"ok": False, "error": err[1]}, err[0])
+            return None
+        return body
 
     def _serve_asset(self, rel):
         rel = rel.replace("\\", "/")
-        candidate = os.path.normpath(os.path.join(ASSET_DIR, rel))
-        if not candidate.startswith(ASSET_DIR + os.sep) or not os.path.isfile(candidate):
+        candidate = os.path.realpath(os.path.normpath(os.path.join(ASSET_DIR, rel)))
+        if not candidate.startswith(os.path.realpath(ASSET_DIR) + os.sep) or not os.path.isfile(candidate):
             self._json({"ok": False, "error": "not found"}, 404)
             return
         ext = os.path.splitext(candidate)[1].lower()
@@ -978,31 +1193,51 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "public, max-age=86400")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self._write_body(body)
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if not _write_origin_allowed(self.headers):
+            self._json({"ok": False, "error": "跨站写请求已被拦截（CSRF 防护）"}, 403)
+            return
+        if not _token_auth_ok(self.headers):
+            self._json({"ok": False, "error": "访问令牌无效或未提供（需 X-WBDash-Token）"}, 401)
+            return
         if path == "/api/login/wechat/start":
             code, result = wechat_login_start()
         elif path == "/api/login/wechat/poll":
-            body = self._read_json_body()
+            body = self._json_body_or_reply()
+            if body is None:
+                return
             code, result = wechat_login_poll(body.get("state"))
         elif path == "/api/query":
             code, result = start_action("query")
         elif path == "/api/actions":
-            body = self._read_json_body()
-            code, result = start_action(body.get("action"), body.get("idx"))
+            body = self._json_body_or_reply()
+            if body is None:
+                return
+            code, result = start_action(body.get("action"), body.get("idx"), expected_name=body.get("name"))
         else:
             self._json({"ok": False, "error": "not found"}, 404)
             return
         self._json(result, code)
 
     def do_DELETE(self):
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if not _write_origin_allowed(self.headers):
+            self._json({"ok": False, "error": "跨站写请求已被拦截（CSRF 防护）"}, 403)
+            return
+        if not _token_auth_ok(self.headers):
+            self._json({"ok": False, "error": "访问令牌无效或未提供（需 X-WBDash-Token）"}, 401)
+            return
         match = re.match(r"^/api/accounts/(\d+)$", path)
         if match:
-            code, result = delete_account(match.group(1))
+            expected_name = (parse_qs(parsed.query).get("name") or [None])[0]
+            code, result = delete_account(match.group(1), expected_name=expected_name)
             self._json(result, code)
             return
         self._json({"ok": False, "error": "not found"}, 404)
@@ -1024,6 +1259,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/assets/"):
             self._serve_asset(path[len("/assets/"):])
+            return
+        if path.startswith("/api/") and not _token_auth_ok(self.headers):
+            self._json({"ok": False, "error": "访问令牌无效或未提供（需 X-WBDash-Token）"}, 401)
             return
         if path == "/api/overview":
             try:
@@ -1058,7 +1296,7 @@ class DashboardHTTPServer(ThreadingHTTPServer):
 
     def handle_error(self, request, client_address):
         exc = sys.exc_info()[1]
-        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, socket.timeout)):
             return
         super().handle_error(request, client_address)
 

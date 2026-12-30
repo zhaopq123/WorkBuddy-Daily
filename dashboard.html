@@ -353,7 +353,7 @@
           <span v-if="schedulerPid" class="mono">PID {{ schedulerPid }}</span>
         </div>
         <div class="foot-line">
-          <span>v{{ meta.version || '1.3.1' }}</span>
+          <span>v{{ meta.version || '1.4.0' }}</span>
           <span>·</span>
           <span>已运行 {{ fmtDuration(overview && overview.server_uptime_sec) }}</span>
         </div>
@@ -395,7 +395,7 @@
       </header>
 
       <main class="content" v-loading="loading && !overview">
-        <el-alert v-if="error" class="alert-list" type="error" :closable="false" show-icon :title="'无法连接看板服务：' + error" style="margin-bottom:14px"></el-alert>
+        <el-alert v-if="error" class="alert-list" type="error" :closable="false" show-icon :title="error.indexOf('访问令牌') >= 0 ? error : ('无法连接看板服务：' + error)" style="margin-bottom:14px"></el-alert>
 
         <!-- ══════════ 总览 ══════════ -->
         <div v-if="route.name === 'overview'">
@@ -884,17 +884,24 @@
                 <el-radio-button value="dark">深色</el-radio-button>
               </el-radio-group>
             </div>
+            <div class="setting-row">
+              <div><div class="setting-title">访问令牌（可选）</div><div class="setting-desc">服务端 .env 配置了 WBDASH_TOKEN 时在此填入相同值；仅保存在当前浏览器</div></div>
+              <div style="display:flex;gap:8px;align-items:center">
+                <el-input v-model="settings.token" type="password" show-password placeholder="未启用可留空" size="small" style="width: 200px"></el-input>
+                <el-button size="small" type="primary" @click="saveToken">保存</el-button>
+              </div>
+            </div>
           </div>
           <div class="panel" style="margin-bottom:0">
             <div class="panel-head"><h3>关于</h3></div>
             <el-descriptions :column="2" border size="small">
-              <el-descriptions-item label="版本">{{ meta.version || '1.3.1' }}</el-descriptions-item>
+              <el-descriptions-item label="版本">{{ meta.version || '1.4.0' }}</el-descriptions-item>
               <el-descriptions-item label="服务地址">{{ meta.host }}:{{ meta.port }}</el-descriptions-item>
               <el-descriptions-item label="已运行">{{ fmtDuration(overview && overview.server_uptime_sec) }}</el-descriptions-item>
               <el-descriptions-item label="数据源">state/dashboard_history.jsonl</el-descriptions-item>
             </el-descriptions>
             <el-alert class="sec-alert" type="warning" :closable="false" show-icon
-                      title="写接口没有鉴权，看板仅适合在局域网使用，请勿直接把端口暴露到公网。"></el-alert>
+                      :title="(overview && overview.meta && overview.meta.token_auth) ? '已启用访问令牌鉴权（WBDASH_TOKEN）与跨站写保护；请勿直接把端口暴露到公网。' : '已开启跨站写请求拦截（CSRF）；可在服务端 .env 配置 WBDASH_TOKEN 开启访问令牌鉴权，看板仅适合局域网使用，请勿暴露公网。'"></el-alert>
           </div>
         </div>
       </main>
@@ -1082,12 +1089,13 @@
 
   // ── 设置存取 ──────────────────────────────────
   function loadSettings() {
-    const defaults = { interval: 60, theme: "light" };
+    const defaults = { interval: 60, theme: "light", token: "" };
     try {
       const raw = JSON.parse(localStorage.getItem("wbdash.settings") || "{}");
       return {
         interval: [0, 30, 60, 120].includes(Number(raw.interval)) ? Number(raw.interval) : defaults.interval,
-        theme: raw.theme === "dark" ? "dark" : "light"
+        theme: raw.theme === "dark" ? "dark" : "light",
+        token: typeof raw.token === "string" ? raw.token : ""
       };
     } catch (e) { return defaults; }
   }
@@ -1098,6 +1106,18 @@
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     return fetch(url, Object.assign({}, options || {}, { signal: controller.signal }))
       .finally(() => clearTimeout(timer));
+  }
+  function readStoredToken() {
+    try {
+      const raw = JSON.parse(localStorage.getItem("wbdash.settings") || "{}");
+      return (raw && typeof raw.token === "string") ? raw.token.trim() : "";
+    } catch (e) { return ""; }
+  }
+  function apiFetch(url, options, timeoutMs) {
+    const token = readStoredToken();
+    const headers = Object.assign({}, (options && options.headers) || {});
+    if (token && !headers["X-WBDash-Token"]) headers["X-WBDash-Token"] = token;
+    return fetchWithTimeout(url, Object.assign({}, options || {}, { headers: headers }), timeoutMs || 20000);
   }
   function parseRoute() {
     const h = location.hash || "";
@@ -1115,6 +1135,8 @@
     data() {
       return {
         loading: true,
+        overviewSeq: 0,
+        overviewAutoPending: false,
         error: "",
         overview: null,
         nowMs: Date.now(),
@@ -1689,6 +1711,11 @@
       saveSettings() {
         try { localStorage.setItem("wbdash.settings", JSON.stringify(this.settings)); } catch (e) {}
       },
+      saveToken() {
+        this.saveSettings();
+        this.loadOverview(true);
+        this.$message.success("访问令牌已保存到当前浏览器");
+      },
       applyTheme(theme) {
         document.documentElement.classList.toggle("dark", theme === "dark");
         const meta = document.querySelector('meta[name="theme-color"]');
@@ -1715,11 +1742,18 @@
       },
       // ── 数据加载 ──
       async loadOverview(silent) {
+        if (silent && this.overviewAutoPending) return;
+        if (silent) this.overviewAutoPending = true;
+        const seq = ++this.overviewSeq;
         if (!silent) this.loading = true;
         try {
-          const resp = await fetch("/api/overview", { cache: "no-store" });
-          if (!resp.ok) throw new Error("HTTP " + resp.status);
-          const data = await resp.json();
+          const resp = await apiFetch("/api/overview", { cache: "no-store" }, 25000);
+          const data = await resp.json().catch(() => ({}));
+          if (seq !== this.overviewSeq) return;
+          if (!resp.ok) {
+            if (resp.status === 401) throw new Error("访问令牌未填写或不正确：请到「设置」页填写与后端 WBDASH_TOKEN 一致的访问令牌");
+            throw new Error((data && data.error) || ("HTTP " + resp.status));
+          }
           this.overview = data;
           this.nowMs = Date.now();
           this.error = "";
@@ -1730,9 +1764,15 @@
           }
           if (this.route.name === "ops") this.loadLog(true);
         } catch (err) {
-          this.error = (err && err.message) ? err.message : String(err);
+          if (seq !== this.overviewSeq) return;
+          if (err && err.name === "AbortError") {
+            this.error = "连接看板服务超时（25 秒无响应），请检查服务状态后重试";
+          } else {
+            this.error = (err && err.message) ? err.message : String(err);
+          }
         } finally {
-          this.loading = false;
+          if (silent) this.overviewAutoPending = false;
+          if (!silent && seq === this.overviewSeq) this.loading = false;
         }
       },
       manualRefresh() {
@@ -1743,9 +1783,9 @@
         if (this.querying) return;
         this.querying = true;
         try {
-          const resp = await fetch("/api/query", {
+          const resp = await apiFetch("/api/query", {
             method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", cache: "no-store"
-          });
+          }, 20000);
           const data = await resp.json();
           if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
           this.$message.success(data.message || "已在后台开始查询");
@@ -1761,7 +1801,7 @@
         if (this.actionFetching) return;
         this.actionFetching = true;
         try {
-          const resp = await fetch("/api/action-status", { cache: "no-store" });
+          const resp = await apiFetch("/api/action-status", { cache: "no-store" }, 10000);
           const data = await resp.json();
           if (data && data.job) {
             this.actionJob = data.job;
@@ -1803,11 +1843,17 @@
         }
         this.startingAction = code;
         try {
-          const resp = await fetch("/api/actions", {
+          const sel = this.actionAccount === "all" ? null : this.accounts.find((a) => String(a.idx) === String(this.actionAccount));
+          const payload = {
+            action: code,
+            idx: this.actionAccount === "all" ? null : Number(this.actionAccount),
+            name: sel ? (sel.name || null) : null
+          };
+          const resp = await apiFetch("/api/actions", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: code, idx: this.actionAccount === "all" ? null : Number(this.actionAccount) }),
+            body: JSON.stringify(payload),
             cache: "no-store"
-          });
+          }, 20000);
           const data = await resp.json();
           if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
           if (data.job) this.actionJob = data.job;
@@ -1832,7 +1878,8 @@
         } catch (e) { return; }
         this.deletingAccount = true;
         try {
-          const resp = await fetch("/api/accounts/" + a.idx, { method: "DELETE", cache: "no-store" });
+          const delUrl = "/api/accounts/" + a.idx + (a.name ? ("?name=" + encodeURIComponent(a.name)) : "");
+          const resp = await apiFetch(delUrl, { method: "DELETE", cache: "no-store" }, 20000);
           const data = await resp.json();
           if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
           this.$message.success(data.message || "已删除账号");
@@ -1850,7 +1897,7 @@
         if (!name) { this.logData = { file: "", size: 0, lines: [] }; return; }
         if (!silent) this.logLoading = true;
         try {
-          const resp = await fetch("/api/logs?lines=" + this.logLines + "&file=" + encodeURIComponent(name), { cache: "no-store" });
+          const resp = await apiFetch("/api/logs?lines=" + this.logLines + "&file=" + encodeURIComponent(name), { cache: "no-store" }, 20000);
           const data = await resp.json();
           if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
           const view = this.$refs.logView;
@@ -2040,7 +2087,7 @@
         this.setLoginMsg("正在创建 WorkBuddy 官方登录会话…", "info");
         let data;
         try {
-          const resp = await fetchWithTimeout("/api/login/wechat/start", {
+          const resp = await apiFetch("/api/login/wechat/start", {
             method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", cache: "no-store"
           }, 25000);
           data = await resp.json();
@@ -2087,7 +2134,7 @@
         st.inFlight = true;
         let resp, data;
         try {
-          resp = await fetchWithTimeout("/api/login/wechat/poll", {
+          resp = await apiFetch("/api/login/wechat/poll", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ state: st.state }), cache: "no-store"
           }, 40000);

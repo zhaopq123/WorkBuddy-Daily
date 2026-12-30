@@ -145,8 +145,9 @@ python workbuddy_daily.py --query          # 仅查询积分 / 用量 / 成长
 python workbuddy_daily.py --refresh        # 仅刷新所有账号 Token
 python workbuddy_daily.py --tasks checkin,travel   # 只跑指定子任务
 python workbuddy_daily.py --skip-tasks lottery      # 跳过指定子任务
-python workbuddy_daily.py --only 2         # 只跑第 2 个账号
+python workbuddy_daily.py --only 2         # 只跑第 2 个账号（严格校验 1~账号总数，0/负数/越界/非数字直接报错退出，不会误跑最后一个号）
 python workbuddy_daily.py --sign-retry-only        # 只处理到点的签到补签
+python workbuddy_daily.py --help           # 查看完整帮助（在加载账号前直接退出，不联网、不执行签到）
 python scheduler.py --print-plan           # 打印后续排程
 ```
 
@@ -158,6 +159,7 @@ python scheduler.py --print-plan           # 打印后续排程
 | `WORKBUDDY_TASKS` | — | 子任务白名单（逗号分隔），如 `checkin,travel` |
 | `WORKBUDDY_SKIP_TASKS` | — | 子任务黑名单 |
 | `WBDASH_HOST` | `0.0.0.0` | 看板监听地址 |
+| `WBDASH_TOKEN` | 空（不启用） | 可选看板访问令牌；设置后 `/api/*` 请求需带 `X-WBDash-Token`（浏览器在「设置 → 访问令牌」填写） |
 | `WBDASH_PORT` | `8091` | 看板监听端口 |
 | `WORKBUDDY_STATE_DIR` | `./state` | 状态目录（与主脚本共用） |
 | `WORKBUDDY_NOTIFY` | `always` | 推送策略：`always` / `fail` / `0` |
@@ -211,8 +213,10 @@ python3 -m unittest discover -s tests -q
 
 ## ⚠️ 安全提示
 
-- 看板写接口（添加账号 / 操作中心 / 删除账号）**没有鉴权**，默认监听 `0.0.0.0:8091`，仅适合在局域网使用
-- **不要将 8091 端口直接暴露到公网**；远程访问请使用 VPN 或反向代理加访问控制
+- 看板写接口（添加账号 / 操作中心 / 删除账号）默认开启**跨站写请求拦截（CSRF）**，并支持可选 `WBDASH_TOKEN` 访问令牌鉴权（设置后所有 `/api/*` 需带 `X-WBDash-Token`）；删除与指定账号操作带 `name` 二次校验防旧页面序号错位
+- 手动操作带超时看门狗（全流程 45 分钟、查询/续期 5 分钟、其他 10 分钟），超时自动终止并释放占用；扫码登录后台自动查询会回收子进程防僵尸进程
+- 日常调度由 runit 托管的 `wbdaily`（`scheduler.py`）承担；crontab 中旧的 WorkBuddy 三行与 GitHub Actions 的 `schedule` 均已停用，防止双跑互踢 RT
+- 看板默认监听 `0.0.0.0:8091`，仅适合在局域网使用；**不要将 8091 端口直接暴露到公网**，远程访问请使用 VPN 或反向代理加访问控制
 - `.env`、`state/`、`logs/` 已加入 `.gitignore`，请勿提交凭据与运行数据
 - 本项目仅供学习与个人账号自动化管理交流，请遵守相关平台服务条款；因使用不当造成的账号风险由使用者自负
 
