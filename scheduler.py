@@ -50,7 +50,7 @@ ROTATE_INTERVAL_SECONDS = 3600
 # 连续在 23:30 / 07:00 杀掉跑到账号3的全流程）。
 # 2026-12-16 曾出现全流程卡死在网络读（线程阻塞 unix_stream_read_generic），
 # 而 launch() 会因「全流程仍在运行」永久跳过后续补签，故这里仍需兜底上限。
-MAX_RUNTIME = {"full": 45 * 60, "retry": 5 * 60, "buddy": 3 * 60, "doubao": 10 * 60}
+MAX_RUNTIME = {"full": 45 * 60, "retry": 5 * 60, "buddy": 3 * 60, "doubao": 10 * 60, "token_renew": 5 * 60}
 # 到点任务若因并发保护（手动查询/操作刚好在跑）启动失败，在此宽限期内继续重试；
 # 超过宽限期仍无法启动才放弃，避免整点全流程被一次手动查询撞掉。
 LAUNCH_GRACE_SECONDS = 5 * 60
@@ -118,6 +118,8 @@ def jobs_at(now):
     db_times = doubao_times()
     if hm in db_times:
         jobs.append(("doubao", "豆包签到", ["--doubao-run"]))
+    if hm == (8, 55):
+        jobs.append(("token_renew", "Token 自动续期检查", []))
     return jobs
 
 
@@ -242,8 +244,12 @@ def launch(kind, label, args, running, quiet=False):
         if not quiet:
             _log("SKIP %s: 检测到其它 workbuddy_daily.py 正在运行" % label)
         return False
-    cmd = ([sys.executable, os.path.join(BASE, "doubao_bridge.py"), "--run-scheduled"]
-           if kind == "doubao" else [RUN_SH] + list(args))
+    if kind == "doubao":
+        cmd = [sys.executable, os.path.join(BASE, "doubao_bridge.py"), "--run-scheduled"]
+    elif kind == "token_renew":
+        cmd = [sys.executable, os.path.join(BASE, "token_renewal.py"), "--run-check"]
+    else:
+        cmd = [RUN_SH] + list(args)
     try:
         os.makedirs(LOG_DIR, exist_ok=True)
         with open(TASK_LOG, "a", encoding="utf-8") as out:

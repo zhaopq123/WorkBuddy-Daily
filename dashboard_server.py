@@ -48,11 +48,18 @@ try:
 except Exception:
     doubao_bridge = None
 
+try:
+    import token_renewal
+except Exception:
+    token_renewal = None
+
 _DOUBAO_POST_ROUTES = {
     "/api/doubao/run": "run_checkin",
     "/api/doubao/check": "live_check",
     "/api/doubao/accounts": "cookie_import",
     "/api/doubao/accounts/delete": "delete_account",
+    "/api/doubao/account-detail": "account_detail",
+    "/api/doubao/events": "list_events",
     "/api/doubao/rename": "rename_account",
     "/api/doubao/toggle": "toggle_account",
     "/api/doubao/schedule": "save_schedule",
@@ -1083,7 +1090,7 @@ def build_overview():
         "busy": _workbuddy_busy(),
         "token_health": token_health(),
         "doubao": _doubao_summary_safe(),
-        "meta": {"host": HOST, "port": PORT, "version": "2.1.1", "token_auth": bool(DASH_TOKEN)},
+        "meta": {"host": HOST, "port": PORT, "version": "3.0.0", "token_auth": bool(DASH_TOKEN)},
     }
 
 
@@ -1268,6 +1275,23 @@ class Handler(BaseHTTPRequestHandler):
                 if body is None:
                     return
                 code, result = start_action(body.get("action"), body.get("idx"), expected_name=body.get("name"))
+            elif path in ("/api/token-renewal/run", "/api/token-renewal/settings"):
+                if token_renewal is None:
+                    self._json({"ok": False, "error": "续期模块未加载"}, 503)
+                    return
+                body = self._json_body_or_reply()
+                if body is None:
+                    return
+                if path.endswith("/settings"):
+                    try:
+                        st = token_renewal.save_settings(body)
+                        self._json({"ok": True, "settings": st, "message": "自动续期设置已保存"})
+                    except ValueError as exc:
+                        self._json({"ok": False, "error": str(exc)}, 400)
+                else:
+                    res = token_renewal.run_wb_renewal(force=bool(body.get("force")), source="manual")
+                    self._json(res, 200 if res.get("ok") else 207)
+                return
             elif path.startswith("/api/doubao/"):
                 fn_name = _DOUBAO_POST_ROUTES.get(path)
                 if doubao_bridge is None:
@@ -1381,6 +1405,12 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"ok": False, "error": "豆包桥接模块未加载"}, 503)
                 else:
                     self._json(doubao_bridge.read_logs(lines))
+                return
+            if path == "/api/token-renewal":
+                if token_renewal is None:
+                    self._json({"ok": False, "error": "续期模块未加载"}, 503)
+                else:
+                    self._json(token_renewal.summary())
                 return
             if path in ("/healthz", "/api/health"):
                 self._json({"ok": True, "ts": datetime.now(TZ).isoformat(timespec="seconds")})

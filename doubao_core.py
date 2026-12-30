@@ -45,6 +45,9 @@ DEFAULT_API_BASE = "https://www.doubao.com"
 DETAIL_PATH = "/alice/ug/campaign/v3/detail/"
 CHECKIN_PATH = "/alice/ug/campaign/landing/checkin"
 CAMPAIGN_GROUP = "pc_incentive_task_mvp_v3"
+QUOTA_DETAIL_PATH = "/alice/commerce/sale/subscription/quota_balance/detail/"
+QUOTA_SUMMARY_PATH = "/alice/commerce/sale/subscription/quota/summary/"
+OFFICIAL_QUERY = "version_code=20800&language=zh&device_platform=web&doubao_device_platform=web&aid=497858&os=windows"
 CODE_OK = 0
 CODE_LOGIN_INVALID = 710012001
 CODE_NO_ACTIVITY = 710010702
@@ -362,6 +365,56 @@ def _record_refreshed_cookie(value: str) -> None:
     _TLS.refreshed_cookie = value or ""
 
 
+def _record_refreshed_cookie_exp(ms) -> None:
+    _TLS.refreshed_cookie_exp = ms
+
+
+def pop_refreshed_cookie_exp():
+    ms = getattr(_TLS, "refreshed_cookie_exp", None)
+    _TLS.refreshed_cookie_exp = None
+    return ms
+
+
+def _extract_session_expire_ms(set_cookie_headers):
+    """从上游 Set-Cookie 的 sessionid/sid_tt 过期时间属性解析到期毫秒时间戳（没有返回 None）。"""
+    now_ms = int(time.time() * 1000)
+    best = None
+    for line in set_cookie_headers or []:
+        parts = [p.strip() for p in str(line or "").split(";")]
+        if not parts or "=" not in parts[0]:
+            continue
+        k = parts[0].split("=", 1)[0].strip()
+        if k not in ("sessionid", "sessionid_ss", "sid_tt"):
+            continue
+        max_age = None
+        expires_ts = None
+        for attr in parts[1:]:
+            if "=" not in attr:
+                continue
+            ak, av = attr.split("=", 1)
+            ak = ak.strip().lower()
+            av = av.strip()
+            if ak == "max-age":
+                try:
+                    max_age = int(av)
+                except ValueError:
+                    pass
+            elif ak == "expires":
+                try:
+                    from email.utils import parsedate_to_datetime
+                    expires_ts = int(parsedate_to_datetime(av).timestamp() * 1000)
+                except Exception:
+                    pass
+        cand = None
+        if max_age is not None and max_age > 0:
+            cand = now_ms + max_age * 1000
+        elif expires_ts and expires_ts > now_ms:
+            cand = expires_ts
+        if cand and (best is None or cand < best):
+            best = cand
+    return best
+
+
 def _as_int(v, default: int = 0) -> int:
     try:
         return int(v)
@@ -371,10 +424,11 @@ def _as_int(v, default: int = 0) -> int:
 
 def _http_post(path: str, cookie: str, payload: dict, seed: str, timeout: float) -> tuple[int, dict]:
     _record_refreshed_cookie("")
+    _record_refreshed_cookie_exp(None)
     params = dict(COMMON_PARAMS)
     params.update(device_ids(seed))
     params.update({"device_id": "", "region": "", "sys_region": ""})
-    url = api_base() + path + "?" + urllib.parse.urlencode(params)
+    url = api_base() + path + "?" + OFFICIAL_QUERY + "&" + urllib.parse.urlencode(params)
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         url,
@@ -397,6 +451,9 @@ def _http_post(path: str, cookie: str, payload: dict, seed: str, timeout: float)
             except Exception:
                 sc_headers = []
             _record_refreshed_cookie(_merge_set_cookie(cookie, sc_headers))
+            exp_ms = _extract_session_expire_ms(sc_headers)
+            if exp_ms:
+                _record_refreshed_cookie_exp(exp_ms)
             raw = resp.read()
     except urllib.error.HTTPError as exc:
         status = exc.code
@@ -442,9 +499,151 @@ def query_detail(cookie: str, seed: str, timeout: float = TIMEOUT_DEFAULT) -> di
     return {
         "state": "already" if checked else "ready",
         "continuous_days": _as_int(dc.get("continuous_days")),
+        "total_days": _as_int(dc.get("total_days")),
         "reward_amount": _as_int(reward.get("reward_amount")),
         "total_amount": _as_int(prog.get("total_amount")),
     }
+
+
+def _num(v, default=0.0):
+    try:
+        if isinstance(v, str):
+            v = v.replace(",", "").strip()
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_quota_buckets(qdata: dict) -> tuple[list[dict], int | None]:
+    buckets = []
+    avail_total = None
+    qdata = qdata or {}
+    if qdata.get("total_remaining_amount") is not None:
+        avail_total = int(round(_num(qdata.get("total_remaining_amount"))))
+    now_ms = int(time.time() * 1000)
+    groups = qdata.get("groups") if isinstance(qdata.get("groups"), list) else []
+    for g in groups:
+        items = g.get("items") if isinstance(g, dict) and isinstance(g.get("items"), list) else []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            tot = int(round(_num(it.get("total_amount"))))
+            used = int(round(_num(it.get("used_amount"))))
+            rem = max(0, tot - used)
+            end_ms = it.get("end_time")
+            end_dt = datetime.fromtimestamp(end_ms / 1000, TZ8) if end_ms else None
+            days_left = round((end_ms - now_ms) / 86400000.0, 1) if end_ms else None
+            if rem <= 0:
+                st_label, st_kind = "已用完", "used"
+            elif days_left is not None and days_left <= 7:
+                st_label = "明天到期" if days_left <= 1.2 else f"{max(1, int(round(days_left)))} 天后到期"
+                st_kind = "urgent"
+            else:
+                st_label = f"{int(round(days_left))} 天后到期" if days_left is not None else "有效"
+                st_kind = "ok"
+            buckets.append({
+                "name": str(it.get("display_name") or "赠送额度"),
+                "total": tot,
+                "used": used,
+                "remaining": rem,
+                "end_ms": end_ms,
+                "end_text": end_dt.strftime("%Y-%m-%d %H:%M") if end_dt else "—",
+                "days_left": days_left,
+                "status_label": st_label,
+                "status_kind": st_kind,
+            })
+    buckets.sort(key=lambda b: (b["end_ms"] or 10**15, 0 if b["remaining"] > 0 else 1))
+    return buckets, avail_total
+
+
+def _summarize_buckets(buckets: list[dict]) -> str:
+    first_live = next((b for b in buckets if b["remaining"] > 0), None)
+    if not first_live:
+        return ""
+    return f"{first_live['end_text']}（{first_live['status_label']}）"
+
+
+def query_quota_balance(cookie: str, seed: str, timeout: float = TIMEOUT_DEFAULT) -> dict:
+    """只读：仅查当前可用赠送额度与逐笔过期明细（供签到后同步余额）。"""
+    _, qb = _http_post(QUOTA_DETAIL_PATH, cookie, {"product_line": "membership"}, seed, timeout)
+    qdata = qb.get("data") if isinstance(qb.get("data"), dict) else {}
+    buckets, avail_total = _parse_quota_buckets(qdata)
+    return {"available_total": avail_total, "buckets": buckets, "earliest_expiry_text": _summarize_buckets(buckets)}
+
+
+def query_reward_panel(cookie: str, seed: str, timeout: float = TIMEOUT_DEFAULT) -> dict:
+    """只读：一次查齐豆包签到状态、今日奖励、可用赠送额度、逐笔过期时间与里程碑进度（绝不写）。"""
+    _, body = _http_post(DETAIL_PATH, cookie, {"campaign_group_code": CAMPAIGN_GROUP}, seed, timeout)
+    code = _as_int(body.get("code"), -1)
+    msg = str(body.get("msg") or body.get("message") or "")
+    if code == CODE_LOGIN_INVALID:
+        return {"ok": False, "detail_state": "auth_expired", "msg": msg or "登录失效", "code": code}
+    if code != CODE_OK:
+        return {"ok": False, "detail_state": "detail_error", "msg": f"面板异常 code {code} {msg}", "code": code}
+
+    data = body.get("data") if isinstance(body.get("data"), dict) else {}
+    tasks = data.get("tasks") if isinstance(data.get("tasks"), list) else []
+    task = next((t for t in tasks if isinstance(t, dict) and t.get("task_kind") == "daily_signin"), None)
+    if task is None:
+        return {"ok": False, "detail_state": "no_task", "msg": "该账号无每日签到任务"}
+
+    dc = task.get("daily_checkin") if isinstance(task.get("daily_checkin"), dict) else {}
+    rw_obj = dc.get("reward") if isinstance(dc.get("reward"), dict) else {}
+    prog = data.get("progress") if isinstance(data.get("progress"), dict) else {}
+    checked = dc.get("checked_in_today") is True
+
+    milestones = []
+    ms_raw = data.get("milestones") if isinstance(data.get("milestones"), list) else []
+    for m in ms_raw:
+        if not isinstance(m, dict):
+            continue
+        rs = m.get("reward_summaries") if isinstance(m.get("reward_summaries"), list) else []
+        rw = 0
+        for item in rs:
+            if isinstance(item, dict) and item.get("reward_amount"):
+                rw = _as_int(item.get("reward_amount"))
+                break
+        milestones.append({
+            "title": str(m.get("title") or ""),
+            "subtitle": str(m.get("subtitle") or ""),
+            "threshold": _as_int(m.get("milestone_threshold")),
+            "reward_amount": rw,
+            "task_status": _as_int(m.get("task_status")),
+        })
+    milestones.sort(key=lambda x: x["threshold"])
+
+    out = {
+        "ok": True,
+        "detail_state": "already" if checked else "ready",
+        "checked_in_today": checked,
+        "continuous_days": _as_int(dc.get("continuous_days")),
+        "total_days": _as_int(dc.get("total_days")),
+        "today_reward": _as_int(rw_obj.get("reward_amount")),
+        "progress_total": _as_int(prog.get("total_amount")),
+        "milestones": milestones,
+        "msg": "",
+    }
+
+    try:
+        _, qb = _http_post(QUOTA_DETAIL_PATH, cookie, {"product_line": "membership"}, seed, timeout)
+        qdata = qb.get("data") if isinstance(qb.get("data"), dict) else {}
+        buckets, avail_total = _parse_quota_buckets(qdata)
+        out["buckets"] = buckets
+        out["available_total"] = avail_total
+        out["earliest_expiry_text"] = _summarize_buckets(buckets)
+    except ApiError as exc:
+        out["buckets"] = []
+        out["available_total"] = None
+        out["earliest_expiry_text"] = ""
+        out["quota_error"] = str(exc)[:120]
+
+    try:
+        _, qs = _http_post(QUOTA_SUMMARY_PATH, cookie, {"product_line": "membership"}, seed, timeout)
+        sub = ((qs.get("data") or {}).get("current_subscription") or {}).get("display") or {}
+        out["plan_name"] = str(sub.get("short_name") or sub.get("product_name") or "")
+    except ApiError:
+        out["plan_name"] = ""
+    return out
 
 
 def post_checkin(cookie: str, seed: str, timeout: float = TIMEOUT_DEFAULT) -> dict:
@@ -487,9 +686,114 @@ def load_ledger(day: str) -> dict:
 def save_ledger(ledger: dict) -> None:
     p = ledger_file(ledger["date"])
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(ledger, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, p)
+    fd, tmp_name = tempfile.mkstemp(prefix=".ledger-", suffix=".tmp", dir=str(p.parent))
+    try:
+        os.chmod(tmp_name, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(ledger, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp_name, str(p))
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+# --------------------------------------------------------------------------
+# 签到明细流水（JSON Lines 追加写，跨进程安全，供详情页「签到记录」与流水查询）
+# --------------------------------------------------------------------------
+
+def event_file(day: str) -> Path:
+    return data_dir() / "events" / f"{day}.jsonl"
+
+
+def append_event(ev: dict) -> None:
+    try:
+        ts = now().isoformat(timespec="seconds")
+        row = dict(ev or {})
+        row.setdefault("ts", ts)
+        row.setdefault("name", "?")
+        row.setdefault("action", "auto")
+        row.setdefault("result", "?")
+        day = str(row["ts"])[:10]
+        p = event_file(day)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        line = (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8")
+        fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, line)
+        finally:
+            os.close(fd)
+    except Exception:
+        # 流水落盘失败绝不阻断签到主流程
+        pass
+
+
+def read_events(days: int = 30, name: str | None = None, limit: int = 80) -> list[dict]:
+    out = []
+    today_d = now().date()
+    ldir = data_dir() / "ledger"
+    legacy_added = False
+    for i in range(max(1, days)):
+        d_str = (today_d - timedelta(days=i)).strftime("%Y-%m-%d")
+        p = event_file(d_str)
+        if p.is_file():
+            try:
+                raw_lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                raw_lines = []
+            for ln in raw_lines:
+                try:
+                    r = json.loads(ln)
+                    if isinstance(r, dict) and (not name or r.get("name") == name):
+                        out.append(r)
+                except ValueError:
+                    continue
+    out.sort(key=lambda r: str(r.get("ts") or ""), reverse=True)
+    # 兼容：上线前账本 history 里已有、但流水文件里尚未记录的早期签到记录（如今天的 12:19 首次记录）
+    try:
+        legacy_cutoff = set()
+        for r in out:
+            legacy_cutoff.add((str(r.get("ts") or "")[:19], str(r.get("name") or ""), str(r.get("result") or "")))
+        ledger_extra = []
+        for i in range(min(max(1, days), 30)):
+            d_str = (today_d - timedelta(days=i)).strftime("%Y-%m-%d")
+            lp = ledger_file(d_str)
+            if not lp.is_file():
+                continue
+            led = load_ledger(d_str)
+            for nm, ent in (led.get("accounts") or {}).items():
+                if name and nm != name:
+                    continue
+                hist = ent.get("history") if isinstance(ent, dict) else None
+                if not isinstance(hist, list):
+                    continue
+                for h in hist:
+                    if not isinstance(h, dict):
+                        continue
+                    at = str(h.get("at") or "")[:19].replace("T", " ")
+                    st_v = str(h.get("state") or "")
+                    iso_key = at.replace(" ", "T")
+                    if any(str(r.get("ts") or "").startswith(iso_key[:16]) and r.get("name") == nm and r.get("result") == st_v for r in out):
+                        continue
+                    label_map = {"claimed": "签到成功", "already": "今日已签", "ready": "今日未签", "auth_expired": "登录失效", "no_task": "无签到任务", "read_failed": "查询失败", "write_failed": "领取失败"}
+                    ledger_extra.append({
+                        "ts": at,
+                        "name": nm,
+                        "action": "legacy",
+                        "result": st_v,
+                        "reward": h.get("reward") if st_v == "claimed" else (ent.get("reward") if st_v == "already" else None),
+                        "reward_gained": h.get("reward") if st_v == "claimed" else 0,
+                        "continuous_days": h.get("continuous_days"),
+                        "total_amount": h.get("total_amount"),
+                        "msg": f"历史账本记录：{label_map.get(st_v, st_v)}",
+                    })
+        out.extend(ledger_extra)
+        out.sort(key=lambda r: str(r.get("ts") or ""), reverse=True)
+    except Exception:
+        pass
+    return out[:max(1, min(int(limit or 80), 300))]
 
 
 def record(ledger: dict, name: str, state: str, **extra) -> dict:
@@ -705,9 +1009,23 @@ def cmd_run(args) -> int:
     ok = True
     processed = 0
 
+    run_source = "check" if args.dry else (os.environ.get("DB_RUN_SOURCE") or "auto")
+
     def rec(name: str, state: str, **extra):
         if not args.dry:
             record(ledger, name, state, **extra)
+
+    def log_ev(name: str, result: str, msg: str, reward=None, reward_gained=0, continuous_days=None, total_amount=None, action=None):
+        append_event({
+            "name": name,
+            "action": action or run_source,
+            "result": result,
+            "reward": reward,
+            "reward_gained": reward_gained or 0,
+            "continuous_days": continuous_days,
+            "total_amount": total_amount,
+            "msg": msg,
+        })
 
     verified_meta = {}
     refreshed_cookies = {}
@@ -725,8 +1043,15 @@ def cmd_run(args) -> int:
             lines.append(f"{name}：已停用（跳过自动与手动签到，可在看板重新启用）")
             continue
         ent = ledger["accounts"].get(name)
-        if ent and ent.get("terminal"):
-            lines.append(f"{name}：今日已处理（{STATE_LABELS.get(ent.get('status'), ent.get('status'))}），跳过")
+        refresh_checked = bool(getattr(args, "refresh_checked", False)) and not args.dry
+        is_terminal_acct = bool(ent and ent.get("terminal"))
+        if is_terminal_acct and not refresh_checked:
+            st_old = str(ent.get("status") or "")
+            lbl_old = STATE_LABELS.get(st_old, st_old)
+            skip_msg = f"今日已处理（{lbl_old}），跳过"
+            lines.append(f"{name}：{skip_msg}")
+            log_ev(name, st_old or "already", skip_msg, reward=ent.get("reward"), reward_gained=0,
+                   continuous_days=ent.get("continuous_days"), total_amount=ent.get("total_amount"))
             continue
 
         if processed and not args.dry and interval > 0:
@@ -741,6 +1066,7 @@ def cmd_run(args) -> int:
         except ApiError as exc:
             rec(name, "read_failed", detail=str(exc))
             lines.append(f"{name}：{describe_result('read_failed', {'detail': str(exc)})}（下轮定时会再试）")
+            log_ev(name, "read_failed", str(exc)[:100])
             ok = False
             continue
 
@@ -749,24 +1075,49 @@ def cmd_run(args) -> int:
         st = d["state"]
         if st == "already":
             rec(name, "already",
-                   continuous_days=d.get("continuous_days"), total_amount=d.get("total_amount"))
-            lines.append(f"{name}：今日已签（连签 {d.get('continuous_days', 0)} 天，累计 {d.get('total_amount', 0)}）")
+                   continuous_days=d.get("continuous_days"), total_amount=d.get("total_amount"),
+                   reward=d.get("reward_amount"), total_days=d.get("total_days"))
+            cd_v = d.get("continuous_days", 0)
+            rw_v = d.get("reward_amount", 0)
+            lines.append(f"{name}：今日已签（今日奖励 {rw_v} 已入账，连签 {cd_v} 天，累计额度 {d.get('total_amount', 0)}）")
+            log_ev(name, "already", f"已核实今日已签，{rw_v} 奖励已入账，连签 {cd_v} 天",
+                   reward=rw_v, reward_gained=0, continuous_days=cd_v, total_amount=d.get("total_amount"))
+            try:
+                qb2 = query_quota_balance(acct["cookie"], seed, timeout)
+                acct["cookie"] = sync_cookie_after_request(name, acct["cookie"])
+                ledger["accounts"][name]["available_total"] = qb2.get("available_total")
+                save_ledger(ledger)
+            except Exception:
+                pass
         elif st == "no_task":
             rec(name, "no_task", detail=describe_result("no_task", d))
+            log_ev(name, "no_task", "任务面板无每日签到（工作版/企业号无此玩法）")
             lines.append(f"{name}：{describe_result('no_task', d)}（工作版/企业号没有这个玩法，换个人账号）")
             # no_task 是账号本身没玩法，不算失败
         elif st == "auth_expired":
             rec(name, "auth_expired")
             lines.append(f"{name}：{describe_result('auth_expired')}")
+            log_ev(name, "auth_expired", "登录态失效（710012001），请重新登录")
             ok = False
         elif st == "detail_error":
             # 非登录失效的业务错误码：按只读失败处理（可重试）
             rec(name, "read_failed", detail=describe_result("detail_error", d))
             lines.append(f"{name}：任务面板异常（code {d.get('code')} {d.get('msg', '')}），下轮再试")
+            log_ev(name, "read_failed", f"任务面板异常 code {d.get('code')}")
             ok = False
         elif st == "ready":
+            if is_terminal_acct:
+                # 今日账本已为终态（如领取失败/结果未知），手动刷新只做只读展示，绝不触发领取写请求
+                st_old = str(ent.get("status") or "read_failed")
+                lbl_old = STATE_LABELS.get(st_old, st_old)
+                lines.append(f"{name}：今日已处理过（{lbl_old}），按安全规则不重复发起领取（官方当前显示未签）")
+                log_ev(name, st_old, f"今日已处理过（{lbl_old}），安全规则保护未重复领取",
+                       continuous_days=d.get("continuous_days"), total_amount=d.get("total_amount"))
+                continue
             if args.dry:
                 lines.append(f"{name}：今日未签（dry-run，不发送领取请求）")
+                log_ev(name, "ready", "今日未签（dry-run 预演未领取）", reward=d.get("reward_amount"),
+                       continuous_days=d.get("continuous_days"), total_amount=d.get("total_amount"))
                 continue
             # ---- 第二步：领取（每个账号每天最多一次） ----
             try:
@@ -779,16 +1130,31 @@ def cmd_run(args) -> int:
                 continue
             rst = r["state"]
             if rst == "claimed":
-                rec(name, "claimed", reward=r.get("reward"),
-                       continuous_days=d.get("continuous_days"),
-                       total_amount=(d.get("total_amount") or 0) + (r.get("reward") or 0))
-                lines.append(f"{name}：签到成功 +{r.get('reward') or '?'} 额度（原连签 {d.get('continuous_days', 0)} 天）")
+                rw_g = r.get("reward") or 0
+                new_tot = (d.get("total_amount") or 0) + rw_g
+                new_cd = (d.get("continuous_days") or 0) + 1
+                rec(name, "claimed", reward=rw_g,
+                       continuous_days=new_cd,
+                       total_amount=new_tot, total_days=d.get("total_days"))
+                lines.append(f"{name}：签到成功 +{rw_g} 额度（连签 {d.get('continuous_days', 0)} → {new_cd} 天）")
+                log_ev(name, "claimed", f"签到成功，本次领取 +{rw_g}，连签 {new_cd} 天",
+                       reward=rw_g, reward_gained=rw_g, continuous_days=new_cd, total_amount=new_tot)
+                try:
+                    qb2 = query_quota_balance(acct["cookie"], seed, timeout)
+                    acct["cookie"] = sync_cookie_after_request(name, acct["cookie"])
+                    ledger["accounts"][name]["available_total"] = qb2.get("available_total")
+                    save_ledger(ledger)
+                except Exception:
+                    pass
             elif rst == "already":
                 rec(name, "already", continuous_days=d.get("continuous_days"),
-                       total_amount=d.get("total_amount"))
+                       total_amount=d.get("total_amount"), reward=d.get("reward_amount"))
+                log_ev(name, "already", "服务端幂等返回今日已签，未重复领取", reward=d.get("reward_amount"),
+                       continuous_days=d.get("continuous_days"), total_amount=d.get("total_amount"))
                 lines.append(f"{name}：服务端返回今日已签（幂等），未重复领取")
             elif rst == "auth_expired":
                 rec(name, "auth_expired")
+                log_ev(name, "auth_expired", "领取时返回登录失效")
                 lines.append(f"{name}：{describe_result('auth_expired')}")
                 ok = False
             elif rst == "no_activity":
@@ -800,8 +1166,8 @@ def cmd_run(args) -> int:
                 lines.append(f"{name}：{describe_result('write_failed', r)}")
                 ok = False
         else:
-            lines.append(f"{name}：未知状态 {st}")
-            ok = False
+            lines.append(f"{name}：当前状态 {STATE_LABELS.get(st, st)}（未重复发起领取）")
+            log_ev(name, st or "unknown", lines[-1].split("：", 1)[-1])
 
     for ln in lines:
         emit(ln)
@@ -1015,6 +1381,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--dry", action="store_true", help="只读预演，不发送领取请求")
     a.add_argument("--account", help="只处理某一个账号")
     a.add_argument("--interval", type=float, default=None, help="账号之间的间隔秒数（默认 10）")
+    a.add_argument("--refresh-checked", action="store_true", help="手动模式：今日已签账号也做一次只读核实并记流水（绝不重复领取）")
     a.set_defaults(func=cmd_run)
 
     a = sub.add_parser("report", help="看今天和最近 7 天的签到账本")

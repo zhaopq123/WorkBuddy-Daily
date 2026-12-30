@@ -240,6 +240,42 @@ class Xor5AndMobileTests(unittest.TestCase):
         self.assertIn("other=keep", hdr)
 
 
+class HttpCallOfficialBrowserTests(BridgeTestCase):
+    class _FakeHttpResp:
+        status = 200
+        def read(self, n=-1):
+            return b'{"data":{}}'
+        def close(self):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return None
+
+    class _FakeOpener:
+        def __init__(self, captured):
+            self.captured = captured
+        def open(self, req, timeout=20):
+            self.captured["url"] = req.full_url
+            self.captured["method"] = req.get_method()
+            self.captured["origin"] = req.get_header("Origin")
+            return HttpCallOfficialBrowserTests._FakeHttpResp()
+
+    def test_qr_http_call_uses_accounts_host_and_no_origin_on_get(self):
+        captured = {}
+        db._http_call(self._FakeOpener(captured), "GET", "/passport/web/get_qrcode/", query={"next": "https://www.doubao.com", "aid": "497858"}, csrf="c", timeout=5)
+        self.assertTrue(captured["url"].startswith("https://accounts.doubao.com/passport/web/get_qrcode/?"), captured["url"])
+        self.assertIn("passport_jssdk_version=4.4.6", captured["url"])
+        self.assertIsNone(captured["origin"])
+        self.assertEqual("GET", captured["method"])
+
+    def test_sms_post_keeps_origin_header(self):
+        captured = {}
+        db._http_call(self._FakeOpener(captured), "POST", "/passport/web/send_code/", form={"mobile": "13800000000"}, csrf="c", timeout=5)
+        self.assertTrue(captured["url"].startswith("https://accounts.doubao.com/passport/web/send_code/?"), captured["url"])
+        self.assertEqual("https://www.doubao.com", captured["origin"])
+
+
 class QrFlowTests(BridgeTestCase):
     def test_qr_start_returns_qr_image_without_leaking_token(self):
         def fake_http(opener, method, path, query=None, form=None, csrf="", timeout=20):
@@ -260,7 +296,9 @@ class QrFlowTests(BridgeTestCase):
         self.assertNotIn("[color", res["hint"])
         self.assertNotIn("[/]", res["hint"])
         self.assertNotIn("[", res["hint"])
-        self.assertIn("抖音 APP", res["hint"])
+        self.assertIn("豆包 App", res["hint"])
+        self.assertIn("飞书 App", res["hint"])
+        self.assertNotIn("抖音 APP", res["hint"])
         self.assertNotIn("QR_SECRET_TOKEN_999", json.dumps(res, ensure_ascii=False))
         self.assertTrue(res["state"] in db._QR_SESSIONS)
         self.assertEqual("我的主号", db._QR_SESSIONS[res["state"]]["label"])
@@ -588,7 +626,7 @@ class SmsFlowTests(BridgeTestCase):
             t.join(timeout=5)
         self.assertEqual(1, len(calls))
 
-    def test_sms_send_captcha_no_retry_and_hint_to_qr(self):
+    def test_sms_send_captcha_no_retry_and_hint_to_cookie(self):
         with mock.patch.object(db, "_http_call", return_value=(
             200, {"message": "error", "data": {"error_code": 1105, "description": "请完成安全验证", "captcha": "challenge-blob"}}, "{}"
         )) as http_mock:
@@ -596,7 +634,7 @@ class SmsFlowTests(BridgeTestCase):
         self.assertEqual(200, code)
         self.assertFalse(res["ok"])
         self.assertIn("滑块", res["error"])
-        self.assertIn("扫码登录", res["error"])
+        self.assertIn("Cookie 导入", res["error"])
         self.assertEqual(1, http_mock.call_count)  # 绝不自动重试发码！
 
     def _seed_sms_session(self, mobile="13800000000"):
@@ -1156,3 +1194,108 @@ class FullDebugRegressionTests(BridgeTestCase):
         self.assertTrue(ov.get("ok"), ov)
         self.assertEqual(30, len(ov.get("calendar") or []))
         self.assertLessEqual(len(calls), 30, f"load_ledger 调用次数过多（重复读）：{len(calls)}")
+
+
+class V3BackendFeaturesTests(BridgeTestCase):
+    def _save_acct(self, name="积分测试号"):
+        cfg = {"accounts": [{"name": name, "cookie": "sessionid=ck-value-xyz", "seed": "s1"}], "settings": {}}
+        (self.home / "config.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+
+    def test_account_detail_refresh_returns_points_and_never_leaks_cookie(self):
+        self._save_acct("积分测试号")
+        dc = db.load_dc()
+        fake_panel = {
+            "ok": True, "detail_state": "already", "checked_in_today": True,
+            "continuous_days": 3, "total_days": 5, "today_reward": 200, "progress_total": 1500,
+            "available_total": 1005,
+            "buckets": [{"name": "每日签到赠送", "total": 200, "used": 0, "remaining": 200, "end_ms": 1800000000000, "end_text": "2027-01-24 10:00", "days_left": 24.0, "status_label": "24 天后到期", "status_kind": "ok"}],
+            "earliest_expiry_text": "2027-01-24 10:00",
+            "milestones": [{"title": "累计获得 500 点额度", "threshold": 500, "reward_amount": 200, "task_status": 3}],
+            "plan_name": "免费体验",
+        }
+        fake_evs = [{"ts": "2026-12-30T12:00:00+08:00", "name": "积分测试号", "action": "manual", "result": "already", "reward": 200, "msg": "已核实今日已签"}]
+        with mock.patch.object(dc, "query_reward_panel", return_value=fake_panel, create=True), \
+             mock.patch.object(dc, "read_events", return_value=list(fake_evs), create=True), \
+             mock.patch.object(dc, "save_config", side_effect=lambda c: (self.home / "config.json").write_text(json.dumps(c, ensure_ascii=False), encoding="utf-8")):
+            # dc.load_config 在测试假模块里读取 self.home/config.json，load_dc 缓存的假模块 reload 后同步
+            code, res = db.account_detail({"name": "积分测试号", "refresh": True})
+            self.assertEqual(200, code, res)
+            self.assertTrue(res.get("ok"))
+            self.assertEqual(200, res["row"]["reward"])
+            self.assertEqual(1005, res["panel"]["available_total"])
+            self.assertEqual(1, len(res["panel"]["buckets"]))
+            self.assertNotIn("ck-value-xyz", json.dumps(res, ensure_ascii=False))
+
+    def test_manual_run_checkin_passes_refresh_checked_and_auto_does_not(self):
+        self._save_acct("核实号")
+        captured = []
+
+        def fake_subprocess_run(args, **kw):
+            captured.append((args, kw.get("env") or {}))
+            return type("R", (), {"returncode": 0, "stdout": "核实号：今日已签\n", "stderr": ""})()
+
+        fake_evs = [{"ts": "2099-01-01T00:00:01+08:00", "name": "核实号", "action": "manual", "result": "already", "msg": "已核实今日已签"}]
+        with mock.patch.object(db.subprocess, "run", side_effect=fake_subprocess_run), \
+             mock.patch.object(db, "load_dc", return_value=db.load_dc()):
+            dc = db.load_dc()
+            if hasattr(dc, "read_events"):
+                with mock.patch.object(dc, "read_events", return_value=fake_evs):
+                    code1, res1 = db.run_checkin({"name": "核实号", "manual": True})
+            else:
+                code1, res1 = db.run_checkin({"name": "核实号", "manual": True})
+            self.assertEqual(200, code1)
+            self.assertIn("--refresh-checked", captured[0][0])
+            self.assertEqual("manual", captured[0][1].get("DB_RUN_SOURCE"))
+
+            db.run_checkin({"name": "核实号", "manual": False})
+            self.assertNotIn("--refresh-checked", captured[1][0])
+            self.assertEqual("auto", captured[1][1].get("DB_RUN_SOURCE"))
+
+    def test_token_renewal_threshold_and_no_plain_token_in_logs(self):
+        import base64, contextlib, time
+
+        def make_jwt(exp_ts):
+            hdr = base64.urlsafe_b64encode(b'{"alg":"HS256"}').decode().rstrip("=")
+            pay = base64.urlsafe_b64encode(json.dumps({"exp": exp_ts}).encode()).decode().rstrip("=")
+            return f"{hdr}.{pay}.sigpart"
+
+        now = time.time()
+        secret_rt = "SECRET_RT_VALUE_123456"
+        store = {
+            "11111111111": {"refresh_token": make_jwt(now + 2 * 86400), "access_token": make_jwt(now + 20 * 86400), "updated": "2026-12-30 10:00"},
+            "22222222222": {"refresh_token": make_jwt(now + 29 * 86400), "access_token": make_jwt(now + 20 * 86400), "updated": "2026-12-30 10:00"},
+            "33333333333": {"refresh_token": make_jwt(now + 3 * 86400), "access_token": make_jwt(now + 20 * 86400), "updated": "2026-12-30 10:00"},
+        }
+        calls = []
+
+        def fake_refresh_one(rt, at):
+            calls.append(rt)
+            if len(calls) == 2 or "3" in rt[:5]:
+                pass
+            # 第 2 个被刷的号模拟失败（revoked）
+            if len(calls) == 2:
+                return None, "refresh token revoked"
+            return make_jwt(now + 30 * 86400), make_jwt(now + 30 * 86400)
+
+        fake_wb = type("FakeWB", (), {
+            "_token_store_lock": staticmethod(contextlib.nullcontext),
+            "_load_refresh_store": staticmethod(lambda: store),
+            "_save_refresh_store": staticmethod(lambda s: None),
+            "_rebuild_token_file": staticmethod(lambda s: None),
+            "refresh_one": staticmethod(fake_refresh_one),
+        })
+
+        with mock.patch.dict(os.environ, {"WORKBUDDY_STATE_DIR": str(self.home / "wb_state")}), \
+             mock.patch.dict(sys.modules, {"workbuddy_daily": fake_wb}):
+            import token_renewal as tr
+            tr.save_settings({"wb_auto_enabled": True, "wb_renew_days": 7, "wb_max_interval_days": 10})
+            res = tr.run_wb_renewal(force=False, source="auto")
+            self.assertEqual(2, res["checked"], res)
+            self.assertEqual(1, res["renewed"])
+            self.assertEqual(2, len(calls))
+            logs = tr.read_renewal_log()
+            self.assertEqual(2, len(logs))
+            self.assertNotIn(secret_rt, json.dumps(logs))
+            for bad_v in (2, 20):
+                with self.assertRaises(ValueError):
+                    tr.save_settings({"wb_renew_days": bad_v})
