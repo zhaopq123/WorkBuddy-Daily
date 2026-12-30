@@ -230,6 +230,121 @@ class CoreBehaviorTests(unittest.TestCase):
         self.assertIn("签到未确认", " ".join(logs))
         self.assertNotIn("签到成功", " ".join(logs))
 
+    def test_sign_cross_season_end_time_does_not_block_claim(self):
+        calls = []
+        bodies = []
+
+        def api_retry(session, method, url, **kwargs):
+            calls.append(url)
+            bodies.append(kwargs.get("body"))
+            if url.endswith("checkin-activity-status"):
+                return FakeResponse(payload={
+                    "code": 0,
+                    "data": {
+                        "active": True, "today_checked_in": False,
+                        "activity_name": "Buddy应用", "season": 11,
+                        "end_time": "2026-12-31 23:59:59",
+                    },
+                })
+            return FakeResponse(payload={"code": 0, "data": {"credit": 100}})
+
+        module = load_functions(
+            "_api_code_ok", "t_sign",
+            api_retry=api_retry,
+            BASE="https://example.test",
+            is_enterprise_denial=lambda status, payload: False,
+            _checkin_status=lambda session: {"today_checked_in": True},
+            _checkin_tail=lambda session: "",
+            t_daily_activity=lambda *args: None,
+            _sign_retry_record=lambda uid, now=None: (None, False),
+            _schedule_sign_retry=lambda uid, now=None: (None, False),
+            _sign_retry_clear=lambda uid: False,
+            _is_retryable_checkin_failure=lambda status, payload: False,
+            math=math,
+            time=time,
+        )
+        logs = []
+        state = {}
+        module["t_sign"](object(), "u1", "nick", logs.append, state)
+        text = " ".join(logs)
+        self.assertIn("daily-checkin", " ".join(calls))
+        self.assertIn("签到成功", text)
+        self.assertTrue(state.get("checked_in"))
+        claim_bodies = [b for u, b in zip(calls, bodies) if u.endswith("daily-checkin")]
+        self.assertEqual([{}], claim_bodies)
+
+    def test_sign_inactive_season_gap_skips_claim_without_error(self):
+        calls = []
+
+        def api_retry(session, method, url, **kwargs):
+            calls.append(url)
+            if url.endswith("checkin-activity-status"):
+                return FakeResponse(payload={
+                    "code": 0,
+                    "data": {
+                        "active": False, "today_checked_in": False,
+                        "activity_name": "Buddy应用", "end_time": "2026-12-31 23:59:59",
+                    },
+                })
+            return FakeResponse(payload={"code": 0, "data": {"credit": 100}})
+
+        module = load_functions(
+            "_api_code_ok", "t_sign",
+            api_retry=api_retry,
+            BASE="https://example.test",
+            is_enterprise_denial=lambda status, payload: False,
+            _checkin_status=lambda session: {"today_checked_in": False},
+            _checkin_tail=lambda session: "",
+            t_daily_activity=lambda *args: None,
+            _sign_retry_record=lambda uid, now=None: (None, False),
+            _schedule_sign_retry=lambda uid, now=None: (None, False),
+            _sign_retry_clear=lambda uid: False,
+            _is_retryable_checkin_failure=lambda status, payload: False,
+            math=math,
+            time=time,
+        )
+        logs = []
+        state = {}
+        module["t_sign"](object(), "u1", "nick", logs.append, state)
+        self.assertFalse(any(u.endswith("daily-checkin") for u in calls))
+        self.assertIn("签到活动未开启", " ".join(logs))
+        self.assertIsNone(state.get("checked_in"))
+
+    def test_checkin_summary_and_warn_are_season_aware(self):
+        import datetime as _dt
+        found = False
+        for node in ast.walk(TREE):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict):
+                for tgt in node.targets:
+                    if (isinstance(tgt, ast.Subscript)
+                            and isinstance(tgt.value, ast.Name) and tgt.value.id == "summary"):
+                        try:
+                            key = ast.literal_eval(tgt.slice)
+                        except Exception:
+                            continue
+                        if key == "checkin":
+                            keys = {ast.literal_eval(k) for k in node.value.keys}
+                            self.assertTrue({"theme_name", "season", "end_time", "activity_name"}.issubset(keys))
+                            found = True
+        self.assertTrue(found, "summary['checkin'] dict assignment not found")
+
+        tz = _dt.timezone(_dt.timedelta(hours=8))
+        module = load_functions(
+            "_checkin_activity_warn",
+            beijing_now=lambda: _dt.datetime(2026, 12, 30, 10, 0, 0, tzinfo=tz),
+            beijing_today=lambda: _dt.date(2026, 12, 30),
+        )
+        warn_fn = module["_checkin_activity_warn"]
+        near_end = warn_fn({
+            "active": True, "activity_name": "Buddy应用",
+            "end_time": "2026-12-31 23:59:59", "season": 10,
+        })
+        self.assertIn("赛季", near_end)
+        self.assertIn("官方排期", near_end)
+        inactive = warn_fn({"active": False, "activity_name": "Buddy应用"})
+        self.assertIn("当前未开启", inactive)
+        self.assertNotIn("连续签到将中断", inactive)
+
     def test_sign_credit_delayed_is_success_not_missing_credit(self):
         calls = []
 

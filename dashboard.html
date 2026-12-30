@@ -627,13 +627,13 @@
               <div class="panel">
                 <div class="panel-head"><h3>签到活动</h3><span class="panel-hint">活动口径与成长中心一致</span></div>
                 <el-descriptions :column="2" border size="small">
-                  <el-descriptions-item label="活动名称">{{ checkin.activity_name || '签到活动' }}</el-descriptions-item>
+                  <el-descriptions-item label="活动名称">{{ checkinTitleText }}</el-descriptions-item>
                   <el-descriptions-item label="今日状态">{{ selectedAccount.today.at ? (selectedAccount.today.checked ? '已签到' : '未签到') : '暂无记录' }}</el-descriptions-item>
                   <el-descriptions-item label="签到连签">{{ fmtNum(checkin.streak_days, 0) }} 天</el-descriptions-item>
                   <el-descriptions-item label="累计签到奖励">{{ fmtNum(checkin.total_credits, 0) }} 分</el-descriptions-item>
                   <el-descriptions-item label="累计签到天数">{{ fmtNum(selectedAccount.acct.heatmap_signed_days, 0) }} 天</el-descriptions-item>
                   <el-descriptions-item label="连签奖励日">{{ rewardDayText }}</el-descriptions-item>
-                  <el-descriptions-item label="活动结束时间" :span="2">{{ endTimeText }}</el-descriptions-item>
+                  <el-descriptions-item label="本赛季结束时间" :span="2">{{ endTimeText }}</el-descriptions-item>
                 </el-descriptions>
               </div>
               <div class="panel">
@@ -1340,6 +1340,8 @@
       },
       globalAlerts() {
         const alerts = [];
+        const inactiveGroups = {};
+        const endGroups = {};
         if (this.overview && this.overview.scheduler && !this.overview.scheduler.running) {
           alerts.push({ type: "error", text: "调度器 wbdaily 未运行：定时签到与补签不会自动触发，请检查 runit 服务。" });
         }
@@ -1360,17 +1362,30 @@
           if (st.type === "danger") alerts.push({ type: "error", text: label + "：最近状态 " + st.label + "，请查看运行日志排查。" });
           const ck = a.acct.checkin || {};
           if (ck.active === false) {
-            alerts.push({ type: "warning", text: label + "：" + (ck.activity_name || "签到活动") + " 已结束，连续签到将中断。" });
+            const name = ck.activity_name || "签到活动";
+            inactiveGroups[name] = (inactiveGroups[name] || 0) + 1;
           } else if (ck.end_time) {
             const end = parseCst(ck.end_time);
             const now = parseCst(this.overview && this.overview.now);
             if (end && now) {
               const days = (end.getTime() - now.getTime()) / 86400000;
               if (days >= 0 && days <= 7) {
-                alerts.push({ type: "error", text: label + "：" + (ck.activity_name || "签到活动") + " 将在 " + Math.ceil(days) + " 天内结束（" + String(ck.end_time).slice(0, 10) + "）。" });
+                const name = ck.activity_name || "签到活动";
+                const date = String(ck.end_time).slice(0, 10);
+                const key = name + "|" + date;
+                if (!endGroups[key]) endGroups[key] = { name: name, date: date, season: ck.season, theme: ck.theme_name, count: 0 };
+                endGroups[key].count += 1;
               }
             }
           }
+        });
+        Object.keys(inactiveGroups).forEach((name) => {
+          alerts.push({ type: "warning", text: "签到活动「" + name + "」当前未开启（" + inactiveGroups[name] + " 个账号）：官方赛季切换或活动暂停期间会暂时关闭，脚本会自动检测，恢复开启后自动签到。" });
+        });
+        Object.keys(endGroups).forEach((key) => {
+          const g = endGroups[key];
+          const seasonText = g.season ? "（" + (g.theme ? g.theme + " " : "") + "第 " + g.season + " 赛季）" : "";
+          alerts.push({ type: "info", text: "签到活动「" + g.name + "」" + seasonText + "将于 " + g.date + " 结束（" + g.count + " 个账号）。属官方活动周期排期，非账号或令牌故障；新赛季开启后脚本会自动签到，跨赛季连签规则以官方为准。" });
         });
         return alerts;
       },
@@ -1477,10 +1492,16 @@
         const n = numOrNull(ck.next_streak_day);
         return n !== null && n > 0 ? "距下次奖励 " + fmtNum(n, 0) + " 天" : "—";
       },
+      checkinTitleText() {
+        const ck = this.checkin || {};
+        const base = ck.activity_name || "签到活动";
+        if (!ck.season) return base;
+        return base + "（" + (ck.theme_name ? ck.theme_name + " · " : "") + "第 " + ck.season + " 赛季）";
+      },
       endTimeText() {
         const ck = this.checkin;
         if (!ck.end_time) return "—";
-        return ck.active === false ? "已结束（" + ck.end_time + "）" : String(ck.end_time).slice(0, 16);
+        return ck.active === false ? "当前未开启（原赛季结束 " + ck.end_time + "）" : String(ck.end_time).slice(0, 16);
       },
       taskSnapshot() {
         const a = this.selectedAccount;
