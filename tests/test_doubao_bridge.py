@@ -768,12 +768,19 @@ class OpsAndHttpIntegrationTests(BridgeTestCase):
             "号A": {"status": "already", "continuous_days": 5, "total_amount": 100},
             "号B": {"status": "auth_expired"},
         }}), encoding="utf-8")
-        s = db.build_summary()
+        noon = db.beijing_now().replace(hour=12, minute=0, second=0, microsecond=0)
+        with mock.patch.object(db, "beijing_now", return_value=noon):
+            s = db.build_summary()
         self.assertTrue(s["available"])
         self.assertEqual({"total": 3, "done": 1, "pending": 1, "issues": 1, "no_task": 0}, s["counts"])
         self.assertIn("at", s["next_run"])
         self.assertEqual(["09:05", "09:35", "11:05", "15:05"], s["next_run"]["slots"])
         self.assertEqual("15:05", s["next_run"]["at"])
+
+        after = db.beijing_now().replace(hour=16, minute=0, second=0, microsecond=0)
+        with mock.patch.object(db, "beijing_now", return_value=after):
+            s_wrap = db.build_summary()
+        self.assertEqual("09:05", s_wrap["next_run"]["at"])
 
         full = db.build_overview()
         self.assertTrue(full["ok"])

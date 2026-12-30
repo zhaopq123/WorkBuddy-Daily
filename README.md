@@ -4,15 +4,16 @@
 
 **WorkBuddy × 豆包 多平台自动签到与可视化管理控制台**
 
-WorkBuddy 签到/积分/成长任务 · 豆包天天领额度 · 多账号排程 · 自动续期与失效提醒 · 签到日历 · 运行日志
+WorkBuddy 签到 / 积分 / 成长任务 · 豆包天天领额度与批次明细 · 双平台对称总览 · 多账号独立排程 · Token 自动续期 · 记录与日志四合一
 
 [![GitHub](https://img.shields.io/badge/GitHub-zhaopq123%2Fai--checkin-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/zhaopq123/ai-checkin)
 [![Gitee](https://img.shields.io/badge/Gitee-zhaopq%2Fai--checkin-c71d23?style=for-the-badge&logo=gitee&logoColor=white)](https://gitee.com/zhaopq/ai-checkin)
 [![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Vue](https://img.shields.io/badge/Vue-3-42b883?style=for-the-badge&logo=vue.js&logoColor=white)](https://vuejs.org/)
+[![Version](https://img.shields.io/badge/Version-3.0.0-0f766e?style=for-the-badge)](https://github.com/zhaopq123/ai-checkin)
 [![License](https://img.shields.io/badge/License-MIT-2ea44f?style=for-the-badge)](LICENSE)
 
-[✨ 功能特色](#-功能特色) · [🖼️ 界面预览](#-界面预览) · [🚀 快速开始](#-快速开始) · [🖱️ 操作中心](#-操作中心) · [📄 说明](#-来源与许可说明)
+[✨ 功能特色](#-功能特色) · [🖼️ 界面预览](#️-界面预览) · [🚀 快速开始](#-快速开始) · [📁 项目结构](#-项目结构) · [🧪 测试](#-测试) · [📄 来源与许可](#-来源与许可说明)
 
 </div>
 
@@ -20,93 +21,68 @@ WorkBuddy 签到/积分/成长任务 · 豆包天天领额度 · 多账号排程
 
 ## 📌 项目简介
 
-**AI 签到台（ai-checkin）** 是一个自托管的多平台签到管理控制台，统一整合 **WorkBuddy** 与 **豆包「天天领额度」** 两条业务线，内置各自独立签到核心模块（`workbuddy_daily.py` 与 `doubao_core.py`），无需外部子系统。后台由统一轻量调度器执行定时签到，前台通过 **Web 控制台** 一屏查看双平台进度、积分与额度趋势、套餐到期、签到日历与运行日志。
+**AI 签到台（ai-checkin）** 是一个自托管的多平台自动签到与额度管理控制台，统一管理 **WorkBuddy** 与 **豆包「天天领额度」** 的多账号签到、积分/额度查询、到期提醒和登录态维护。
 
-- **后端**：Python 标准库 HTTP 服务 + 轻量统一调度器（内置豆包核心 `doubao_core.py`），不依赖系统 crond
-- **前端**：Vue 3 + Element Plus + Chart.js，全部依赖本地化，不依赖外部 CDN，无需构建
-- **部署**：单机 / Termux / 手机 Termux+runit / 青龙均可运行
-
-> 界面截图使用演示数据（示例号码），实际界面显示你接入的真实账号。
+- **内置自包含核心**：WorkBuddy 主模块（`workbuddy_daily.py`）与豆包核心模块（`doubao_core.py`）均内置在同一项目中，无需额外部署独立豆包子系统或 crond。
+- **后端**：Python 标准库 HTTP 服务（`dashboard_server.py`）+ 轻量长驻调度器（`scheduler.py`），原子写与文件锁保护并发状态。
+- **前端**：Vue 3 + Element Plus + Chart.js 单文件应用，**所有依赖本地化**，零外部 CDN、零构建步骤，手机与桌面自适应。
 
 ---
 
-## ✨ 功能特色
+## ✨ 功能特色（v3.0.0）
 
-<table>
-<tr>
-<td width="50%" valign="top">
+### 1. 双平台对称看板与总览
+- **侧边栏镜像分组**：WorkBuddy 组（签到操作中心 + 各账号）与豆包组（签到操作中心 + 各账号）结构对称，一眼直达。
+- **总览一屏掌握**：WorkBuddy / 豆包双平台状态卡、今日已签汇总、自动签到倒计时；两平台合并为**一张账号状态表**（积分 / 可用赠送额度、连签、今日状态、到期提示）；积分到期预警合并为单条提醒，不再刷屏。
+- **深浅色主题**：支持浅色 / 深色主题（未手动选择时跟随系统偏好），窄屏自动折叠侧边栏。
 
-### 📊 多账号可视化看板
+### 2. WorkBuddy 签到、玩法与自动续期
+- **签到操作中心**：手动签到、伙伴旅行、抽奖、盲盒、连签兑换、补签卡、礼包补偿、徽章，以及一键日常 / 一键领奖 / 全流程执行；支持选全部账号或指定账号，顶部固定执行回执实时显示结果、耗时与完成时间。
+- **账号详情**：积分与连签 KPI、积分趋势、套餐批次与到期明细、签到活动、成长任务进度、Token 到期状态与历史运行记录。
+- **Token 自动续期（`token_renewal.py`）**：Refresh Token 剩余有效期 ≤ 阈值（默认 7 天，可在「设置」页修改）自动续期，并支持定期轮换保底；每日 08:55 自动检查，也可手动「立即检查续期」，续期流水完整可查。
 
-- **总览**：账号总数、剩余积分合计、今日签到进度、最高签到连签、账号概览表、总积分趋势、下次排程、最近运行
-- **账号详情**：KPI、积分趋势（全部 / 7 天 / 3 天 / 24 小时）、积分套餐进度与到期提醒、签到活动、成长任务环形进度、账号运行记录
-- **运行记录**：按账号 / 模式 / 状态筛选与分页
-- **排程与日志**：调度器状态、任务倒计时、在线日志（文件 / 行数 / 自动换行）
-- **设置**：自动刷新间隔、浅色 / 深色主题、移动端适配
+### 3. 豆包「天天领额度」签到与赠送额度明细（内置 `doubao_core.py`）
+- **多方式登录添加**（弹窗三标签）：
+  - **扫码登录**：支持接入本机可选的**官方无头浏览器扫码桥**，直接用豆包官网登录框生成原版二维码、由官网页面完成登录（手机请用**豆包 App 或飞书 App 内扫一扫**）；未启用扫码桥时可走直接 passport 二维码接口。Cookie 仅在服务端入库，不回显前端。
+  - **手机号验证码登录**：官方 `mix_mode` 编码，60 秒限发一次、并发在途锁，绝不自动重试发码；遇滑块/二次验证给出明确引导。
+  - **Cookie 导入**：提供一键复制提取代码指引，粘贴后只读校验入库。
+- **去重与重登**：按账号 `uid` / `account_key` 去重，同账号重复登录原地更新 Cookie 并保留备注名与设备 `seed`；明文手机号不写入配置文件。
+- **可用额度与批次到期明细**（详情页）：
+  - 区分**当前可用赠送额度**与**累计获得（含已消耗，用于阶段里程碑）**，套餐名（如「免费体验」）实时拉取官方面板。
+  - 「赠送额度明细与过期时间」表展示来源 / 总额 / 已用 / 剩余 / 到期时间 / 状态：默认**未用完优先、按到期日先后排序**，可一键勾选「显示已用完」展开全部批次。
+  - 附签到明细流水、阶段奖励进度、登录态与自动续期状态、近 30 天签到日历。
+- **多账号独立排程与严格防重**：定时时间点可在页面直接增删（保存约 10 秒生效，支持空列表暂停），默认 `09:05 / 09:35 / 11:05 / 15:05`；与 WB 补签相互独立严格触发。遵循「先只读、未签才领、每号每天最多 1 次写、写失败当天不重试」。
+- **手动签到安全核实**：对今日已签账号点「立即签到」只做实时只读核实并回报明确回执（如「已核实今日已签，奖励已入账」），**绝不重复领取**。
+- **滑动续期与失效提醒**：自动捕获上游 `Set-Cookie` 滑动续期 Cookie 并安全回写（线程级隔离防串号）；识别登录失效自动标红提醒。
 
-</td>
-<td width="50%" valign="top">
+### 4. 记录与日志（四合一）
+侧边栏「记录与日志」一个入口四个 Tab：**签到流水**（两平台合并，可按平台/账号筛选）、**续期流水**（Token/Cookie 自动与手动续期记录）、**任务运行**（调度任务历史）、**排程与日志**（调度器状态、下次运行倒计时、在线日志查看）。
 
-### 🖱️ 操作中心与账号管理
-
-- **手动签到**：立即签到；瞬时失败自动进入补签队列由调度器重试
-- **伙伴旅行领积分**、抽奖、盲盒、连签兑换、补签卡、礼包补偿、徽章
-- **刷新 Token 续期**：访问令牌过期可立即续期
-- **官方微信扫码登录**：复用 WorkBuddy 客户端同款外部浏览器登录链路，扫码添加或更新账号
-- **账号过期处理**：Token 到期检查、状态提示、重新扫码登录
-- **删除账号**：清理令牌池 / AT 文件 / `.env` 对应条目，历史保留
-
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-
-### ⏰ 轻量调度器
-
-- 全流程：`07:00 / 12:00 / 23:30`
-- 补签检查：`07:10–12:50` 每 10 分钟
-- 任务超时看门狗（全流程 20 分钟 / 补签 5 分钟），避免卡死阻塞后续签到
-- 检测到看板手动操作运行时自动跳过当轮，避免并发
-
-</td>
-<td width="50%" valign="top">
-
-### 🤖 自动化脚本
-
-- Token 自动续期、积分 / 用量 / 成长查询
-- 成长任务自动执行、自动领奖、互动玩法
-- 支持 `--tasks` / `--skip-tasks` 按需过滤子任务
-- 支持 `--only N` 单账号执行
-- 多渠道推送：PushPlus / Bark / WxPusher / Server酱 / 企业微信 / 钉钉 / 青龙
-
-</td>
-</tr>
-</table>
-
-### 🍀 豆包「天天领额度」签到（内置 `doubao_core.py`）
-
-- **内置自包含**：核心签到模块内嵌于项目，账号配置与每日账本存放于本地 `state/doubao/`（已加入 `.gitignore`）
-- **多方式添加账号**：扫码登录（官方抖音 APP 扫码体系，异常自动换干净会话）/ 手机号验证码 / Cookie 导入；同账号重登原地更新 Cookie 并保留备注与配置
-- **账号管理**：备注名原地重命名（历史账本同步迁移）、账号启用/停用开关、手动签到二次确认
-- **自动续期与失效提醒**：自动捕获上游响应下发的滑动续期 Cookie 并安全回写；只读巡检识别登录失效（710012001）自动红标并在总览告警
-- **签到统计**：近 30 天签到日历热力格、近 14 天完成趋势图、每日账本明细
-- **页面可配排程**：在控制台直接增删每天自动签到时间点（保存约 10 秒内生效），支持暂停/恢复自动签到；与 WorkBuddy 补签冲突时刻自动错峰
+### 5. 统一轻量调度器（`scheduler.py`）
+- **WorkBuddy 全流程**：`07:00 / 12:00 / 23:30`
+- **补签轮询**：`07:10–12:50` 每 10 分钟（与全流程重合时点自动跳过）
+- **Buddy 轻量巡检**：每小时 `:05 / :25 / :45`
+- **Token 续期检查**：每日 `08:55`（阈值触发）
+- **豆包自动签到**：默认 `09:05 / 09:35 / 11:05 / 15:05`（独立轨道，页面可改）
+- 带任务超时看门狗、跨分钟补算（手机休眠/卡顿漏点后最多回看 10 分钟补算）与跨进程互斥锁；不依赖系统 crond。
 
 ---
 
 ## 🖼️ 界面预览
 
-### 总览
+### 总览（双平台合并视图）
 
 ![看板总览](assets/dashboard.png)
 
-### 账号详情
+### 豆包账号详情（可用额度与赠送批次到期明细）
 
-![账号详情](assets/dashboard-account.png)
+![豆包账号详情](assets/dashboard-account.png)
 
-### 操作中心
+### 签到操作中心
 
-![操作中心](assets/dashboard-operations.png)
+![签到操作中心](assets/dashboard-operations.png)
+
+> 界面截图均为**演示数据（示例号码）**，不包含任何真实账号信息；实际使用会展示你接入的账号数据。
 
 ---
 
@@ -118,81 +94,53 @@ WorkBuddy 签到/积分/成长任务 · 豆包天天领额度 · 多账号排程
 pip install -r requirements.txt
 ```
 
-Python 3.9+，Termux / Linux / Windows 均可运行。
+Python 3.9+，支持 Linux / Windows / 手机 Termux（可用 runit、systemd、supervisor 等守护进程）。
 
-### 2. 配置账号
+### 2. 配置 WorkBuddy 账号
 
-- **方式 A（推荐）**：启动看板后点击右上角「添加账号」，使用微信扫码登录
-- **方式 B**：在 `.env` 或环境变量中配置多账号刷新令牌：
+- **方式 A（推荐）**：启动看板后点「添加 WB 账号」，使用微信扫码登录。
+- **方式 B**：在 `.env` 或环境变量中配置多账号刷新令牌（格式：`手机号:AT:RT`，每行一条）：
 
 ```bash
-WORKBUDDY_REFRESH_TOKEN='手机号:AT:RT
-手机号:AT:RT'
+WORKBUDDY_REFRESH_TOKEN='手机号1:AT:RT
+手机号2:AT:RT'
 ```
 
-### 3. 启动看板
+豆包账号可直接在启动后的「添加豆包账号」弹窗中通过扫码、短信或 Cookie 导入添加，无需写入 `.env`。
+
+### 3. 启动看板与调度器
 
 ```bash
+# 启动看板服务（默认 http://0.0.0.0:8091）
 WORKBUDDY_STATE_DIR=$PWD/state python3 dashboard_server.py
-```
 
-默认监听 `0.0.0.0:8091`，浏览器打开 `http://<服务器IP>:8091/`。
-
-### 4. 启动调度器
-
-```bash
+# 另开进程启动统一调度器（或使用 ./run.sh）
 WORKBUDDY_STATE_DIR=$PWD/state python3 scheduler.py
 ```
 
-生产环境可用 runit / systemd / supervisor 守护，配置示例见 [DASHBOARD.md](DASHBOARD.md)。
+> 浏览器打开 `http://<服务器IP>:8091/` 即可使用。**改后端 Python 代码后请同时重启看板服务与调度器**（调度器为长驻进程，不会自动热加载代码）。
 
-### 5. 常用命令
+### 4. 常用 CLI 命令
 
 ```bash
-python workbuddy_daily.py                  # 全流程：续期 → 查询 → 任务 → 领奖
+python workbuddy_daily.py                  # WorkBuddy 全流程：续期 → 查询 → 任务 → 领奖
 python workbuddy_daily.py --query          # 仅查询积分 / 用量 / 成长
 python workbuddy_daily.py --refresh        # 仅刷新所有账号 Token
-python workbuddy_daily.py --tasks checkin,travel   # 只跑指定子任务
-python workbuddy_daily.py --skip-tasks lottery      # 跳过指定子任务
-python workbuddy_daily.py --only 2         # 只跑第 2 个账号（严格校验 1~账号总数，0/负数/越界/非数字直接报错退出，不会误跑最后一个号）
-python workbuddy_daily.py --sign-retry-only        # 只处理到点的签到补签
-python workbuddy_daily.py --help           # 查看完整帮助（在加载账号前直接退出，不联网、不执行签到）
+python workbuddy_daily.py --only 2         # 只跑第 2 个账号（严格校验序号范围）
 python scheduler.py --print-plan           # 打印后续排程
+python token_renewal.py --run-check        # 执行一次 Token 自动续期检查
 ```
 
 ### 配置项
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `WORKBUDDY_REFRESH_TOKEN` | — | 多账号刷新令牌（每行 `手机号:AT:RT`）；也可用看板微信扫码添加 |
-| `WORKBUDDY_TASKS` | — | 子任务白名单（逗号分隔），如 `checkin,travel` |
-| `WORKBUDDY_SKIP_TASKS` | — | 子任务黑名单 |
-| `WBDASH_HOST` | `0.0.0.0` | 看板监听地址 |
-| `WBDASH_TOKEN` | 空（不启用） | 可选看板访问令牌；设置后 `/api/*` 请求需带 `X-WBDash-Token`（浏览器在「设置 → 访问令牌」填写） |
-| `WBDASH_PORT` | `8091` | 看板监听端口 |
-| `WORKBUDDY_STATE_DIR` | `./state` | 状态目录（与主脚本共用） |
-| `WORKBUDDY_NOTIFY` | `always` | 推送策略：`always` / `fail` / `0` |
-
----
-
-## 🖱️ 操作中心
-
-侧边栏「操作中心」可选**全部账号**或**单个账号**执行以下操作，并实时回显执行输出：
-
-| 操作 | 任务代号 | 说明 |
-| --- | --- | --- |
-| 手动签到 | `checkin` | 立即签到；瞬时失败自动进入补签队列 |
-| 伙伴旅行领积分 | `travel` | 派猫猫旅行并按官方回执领取旅行积分 |
-| 抽奖 / 盲盒 / 连签兑换 / 补签卡 / 礼包补偿 / 徽章 | 同名代号 | 对应互动玩法，可单独执行 |
-| 刷新 Token 续期 | `--refresh` | 所有账号强制续期 Token |
-
-### 常见问题处理
-
-- **签到失败**：瞬时失败（500/网络异常）自动进入补签队列，调度器在 `07:10–12:50` 每 10 分钟重试；凭据失效会提示重新扫码；账号受限/企业版会给出原因
-- **账号过期**：账号详情页显示访问令牌 / 刷新令牌到期时间与状态；访问令牌过期可点「刷新 Token 续期」，刷新令牌过期点「重新扫码登录」
-- **删除账号**：账号详情页右上角「删除账号」→ 二次确认，移除本地凭据并保留历史记录
-
-更详细的接口、部署与异常处理说明见 [DASHBOARD.md](DASHBOARD.md)。
+| `WORKBUDDY_REFRESH_TOKEN` | — | WorkBuddy 多账号刷新令牌（每行 `手机号:AT:RT`）；也可用看板扫码添加 |
+| `WORKBUDDY_TASKS` / `WORKBUDDY_SKIP_TASKS` | — | 子任务白名单 / 黑名单（逗号分隔） |
+| `WBDASH_HOST` / `WBDASH_PORT` | `0.0.0.0` / `8091` | 看板监听地址与端口 |
+| `WBDASH_TOKEN` | 空（不启用） | 可选看板访问令牌；设置后 `/api/*` 需带 `X-WBDash-Token` |
+| `WORKBUDDY_STATE_DIR` | `./state` | 运行状态目录（令牌池、豆包配置账本、日志均存于此，已 gitignore） |
+| `WORKBUDDY_NOTIFY` | `always` | 推送策略：`always` / `fail` / `0`（支持 PushPlus / Bark / WxPusher / Server酱 / 企微 / 钉钉等） |
 
 ---
 
@@ -200,60 +148,57 @@ python scheduler.py --print-plan           # 打印后续排程
 
 | 路径 | 说明 |
 | --- | --- |
-| `workbuddy_daily.py` | 主脚本：续期、查询、签到、成长任务、互动玩法、自动领奖、推送 |
-| `dashboard_server.py` | 看板服务：页面、API、静态资源、gzip、微信扫码登录代理、账号操作 |
-| `dashboard.html` | 单文件前端应用（Vue 3 + Element Plus + Chart.js，本地依赖） |
-| `scheduler.py` | 轻量调度器（替代 crond，带超时看门狗与并发保护） |
-| `run.sh` | 任务入口脚本（加载 `.env`、设置状态目录） |
-| `assets/vendor/` | 前端依赖本地副本（版本与许可证见 `assets/vendor/README.md`） |
-| `tests/` | 单元测试（含看板 / 调度器专项与隐私检查） |
-| `DASHBOARD.md` | 看板部署、接口、操作中心与异常处理说明 |
+| `workbuddy_daily.py` | WorkBuddy 主脚本：续期、查询、签到、成长任务、互动玩法、自动领奖、推送 |
+| `doubao_core.py` | 内置豆包核心模块：官方接口查询、签到与账本、额度面板解析、事件流记录 |
+| `doubao_bridge.py` | 豆包 Web 桥接：登录（扫码/短信/Cookie/扫码桥代理）、账号管理、排程保存、签到执行、详情聚合 |
+| `token_renewal.py` | WorkBuddy Refresh Token 自动续期与续期流水管理 |
+| `dashboard_server.py` | 看板 HTTP 服务：页面、API、静态资源 gzip、CSRF 与访问令牌保护 |
+| `dashboard.html` | 单文件前端应用（Vue 3 + Element Plus + Chart.js，全本地依赖） |
+| `scheduler.py` | 轻量统一调度器（带超时看门狗、补算与并发互斥） |
+| `run.sh` | 运行入口脚本（加载环境变量、指定状态目录） |
+| `assets/vendor/` | 前端依赖本地副本（许可证见 `assets/vendor/README.md`） |
+| `tests/` | 单元测试（接口、调度、并发锁、扫码桥代理、隐私安全红线等） |
+| `DASHBOARD.md` | 看板部署、接口与异常处理详细说明 |
 
 ---
 
 ## 🧪 测试
 
 ```bash
-python3 -m unittest tests.test_dashboard_server tests.test_scheduler -v
-python3 -m unittest discover -s tests -q
+python3 -m unittest discover -s tests -v
 ```
+
+测试覆盖了看板鉴权与 CSRF、调度器排程与互斥、并发配置锁、豆包多方式登录与额度解析、扫码桥代理与 Cookie 不泄露、以及仓库敏感信息扫描。
 
 ---
 
-## 豆包签到整合（v1.5.0）
+## ⚠️ 安全与使用提示
 
-本看板（`:8091`）可直接管理本机豆包子系统（`Doubao-Checkin`）的多账号签到：侧边栏「豆包多账号」或总览页「豆包多账号签到」入口进入。
-
-- 添加账号与 WorkBuddy 一样在弹窗里完成：支持**扫码登录**（官方二维码 + 自动轮询/换码）、**手机号验证码登录**（60 秒限发、官方 `mix_mode` 编码、滑块安全验证自动提示改扫码）以及 Cookie 导入兜底。
-- 签到动作复用豆包子系统原生 `doubao_checkin.py run` 与每日账本，定时签到已收编进 WorkBuddy `wbdaily`（`scheduler.py`）统一排程（原 `doubaosched` 已停用，不会双跑）。详见 `DASHBOARD.md`。
-
-## ⚠️ 安全提示
-
-- 看板写接口（添加账号 / 操作中心 / 删除账号）默认开启**跨站写请求拦截（CSRF）**，并支持可选 `WBDASH_TOKEN` 访问令牌鉴权（设置后所有 `/api/*` 需带 `X-WBDash-Token`）；删除与指定账号操作带 `name` 二次校验防旧页面序号错位
-- 手动操作带超时看门狗（全流程 45 分钟、查询/续期 5 分钟、其他 10 分钟），超时自动终止并释放占用；扫码登录后台自动查询会回收子进程防僵尸进程
-- 日常调度由 runit 托管的 `wbdaily`（`scheduler.py`）承担；crontab 中旧的 WorkBuddy 三行与 GitHub Actions 的 `schedule` 均已停用，防止双跑互踢 RT
-- 看板默认监听 `0.0.0.0:8091`，仅适合在局域网使用；**不要将 8091 端口直接暴露到公网**，远程访问请使用 VPN 或反向代理加访问控制
-- `.env`、`state/`、`logs/` 已加入 `.gitignore`，请勿提交凭据与运行数据
-- 本项目仅供学习与个人账号自动化管理交流，请遵守相关平台服务条款；因使用不当造成的账号风险由使用者自负
+- 看板写接口默认开启**跨站写请求拦截（CSRF）**，支持可选 `WBDASH_TOKEN` 访问令牌鉴权；指定账号的删除/操作带 `name` 二次校验。
+- 所有令牌、Cookie、配置文件均保存在本地 `state/` 与 `.env`（已加入 `.gitignore`、权限尽量 0600）；请勿提交凭据文件。
+- 看板默认监听 `0.0.0.0:8091`，**建议仅在局域网或本机使用**，不要将端口直接暴露到公网；公网访问请使用 VPN 或带鉴权的反向代理。
+- 避免与系统 crontab / 外部 CI 定时任务**重复触发**同一套签到脚本（本项目内置调度器与令牌刷新会轮换 RT，多路并发刷新可能导致令牌失效）。
+- 本项目为非官方开源效率工具，与 WorkBuddy / 豆包平台官方无隶属或背书关系。仅供学习交流与自有账号自动化管理，请遵守相关平台服务条款，因使用不当造成的风险由使用者自负。
 
 ---
 
 ## 📄 来源与许可说明
 
-- 本项目主脚本基于 [L0NE-6/WorkBuddy-Daily](https://github.com/L0NE-6/WorkBuddy-Daily) v67（MIT）修改扩展
-- 多账号可视化看板、操作中心、官方微信扫码登录代理、Token 到期检查与账号删除、轻量调度器、专项测试与文档为本项目新增 / 重写，由 **zhaopq** 维护
-- 原始版权声明、MIT 许可证与使用边界完整保留在 [LICENSE](LICENSE) 与 [NOTICE.md](NOTICE.md) 中，使用前请一并阅读
+- 本项目主脚本基于 [L0NE-6/WorkBuddy-Daily](https://github.com/L0NE-6/WorkBuddy-Daily) v67（MIT）修改扩展。
+- 多账号可视化看板、操作中心、轻量调度器、内置豆包签到核心与豆包 Web 桥接、Token 自动续期、专项测试与文档由 **zhaopq** 新增 / 重构维护。
+- 原始版权声明、MIT 许可证与使用边界完整保留在 [LICENSE](LICENSE) 与 [NOTICE.md](NOTICE.md) 中，使用前请一并阅读。
 
 ### 更新记录
 
 | 日期 | 内容 |
 | --- | --- |
-| 2026-12-16 | 开源发布：多账号可视化看板、操作中心、官方微信扫码登录、账号过期与删除、轻量调度器、专项测试 |
-| 2026-12-15 | 基于 v67 主脚本完成看板化改造与文档整理 |
+| 2026-12-30 | **v3.0.0**：双平台对称总览与合并账号表、「记录与日志」四合一 Tab、豆包当前可用赠送额度与批次到期明细 / 阶段奖励 / 明细流水、Token 自动续期与阈值配置、官方无头浏览器扫码桥接入与多种登录体验优化 |
+| 2026-12-30 | **v2.0.0**：整体更名为「AI 签到台 · ai-checkin」，豆包核心内置 `doubao_core.py` 自包含，彻底移除对独立 `Doubao-Checkin` 子系统的依赖 |
+| 2026-12-16 | 开源发布：多账号可视化看板、操作中心、微信扫码登录、账号过期与删除、轻量调度器 |
 
 <div align="center">
 
-**把签到、积分、任务和账号状态收进一块屏幕里。**
+**把签到、积分、额度和账号状态收进一块屏幕里。**
 
 <sub>如果这个项目对你有帮助，欢迎点个 Star ⭐</sub>
 
