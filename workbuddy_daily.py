@@ -2388,7 +2388,7 @@ def _checkin_activity_warn(sd):
     import datetime
     name = sd.get("activity_name") or "签到活动"
     if sd.get("active") is False:
-        return "⚠️%s已结束" % name
+        return "⚠️%s当前未开启(赛季切换/暂停)" % name
     raw = str(sd.get("end_time") or "")
     if len(raw) < 19:
         return ""
@@ -2398,11 +2398,12 @@ def _checkin_activity_warn(sd):
         return ""
     days = (end - beijing_now().replace(tzinfo=None)).total_seconds() / 86400.0
     if days < 0:
-        return "⚠️%s已到期" % name
+        return "⚠️%s本赛季已到期(官方排期)" % name
     if days <= 7:
         # 当日用「今日」，其余直接给日期（天数四舍五入容易歧义）
+        # 说明：这是官方赛季活动排期结束，不是账号异常；新赛季开启后签到自动跟随。
         when = "今日" if end.date() == beijing_today() else "%d-%d" % (end.month, end.day)
-        return "⚠️%s%s结束" % (name, when)
+        return "⚠️%s本赛季%s结束(官方排期)" % (name, when)
     return ""
 
 
@@ -6860,6 +6861,8 @@ def run_account(idx, acc, do_desktop):
         "active": _ck.get("active"),
         "end_time": _ck.get("end_time"),
         "activity_name": _ck.get("activity_name"),
+        "theme_name": _ck.get("theme_name"),
+        "season": _ck.get("season"),
     }
     summary["signed"] = "✅" if _ck.get("today_checked_in") in (True, 1) else "❌"
     summary["level"] = prof.get("level", "?")
