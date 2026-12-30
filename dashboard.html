@@ -345,7 +345,7 @@
         <div class="brand-mark"><el-icon><circle-check></circle-check></el-icon></div>
         <div>
           <div class="brand-name">AI 签到台</div>
-          <div class="brand-sub">WorkBuddy × 豆包 · 自动签到中枢</div>
+          <div class="brand-sub">多平台自动签到中枢</div>
         </div>
       </div>
       <nav class="nav">
@@ -1035,8 +1035,8 @@
               <el-table-column label="累计额度" width="88" align="right">
                 <template v-slot:default="scope">{{ scope.row.total_amount === null || scope.row.total_amount === undefined ? '—' : scope.row.total_amount }}</template>
               </el-table-column>
-              <el-table-column label="最近处理" min-width="140" show-overflow-tooltip>
-                <template v-slot:default="scope"><span style="font-size:12px">{{ scope.row.last_at || '—' }}</span></template>
+              <el-table-column label="最近处理" min-width="118" show-overflow-tooltip>
+                <template v-slot:default="scope"><span style="font-size:12px">{{ scope.row.last_at ? String(scope.row.last_at).slice(5, 16).replace('T', ' ') : '—' }}</span></template>
               </el-table-column>
               <el-table-column label="操作" width="205" fixed="right">
                 <template v-slot:default="scope">
