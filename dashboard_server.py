@@ -756,10 +756,14 @@ def _probe_token_alive(at):
             headers={"Authorization": "Bearer " + at, "Accept": "application/json",
                      "User-Agent": "ai-checkin-dashboard"},
         )
-        ctx = ssl._create_unverified_context()
-        with urllib.request.urlopen(req, timeout=TOKEN_PROBE_TIMEOUT, context=ctx) as resp:
+        # 启用系统 CA 校验（vivo Termux 实测默认 context 可正常校验证书），避免探活链路易被中间人伪造
+        with urllib.request.urlopen(req, timeout=TOKEN_PROBE_TIMEOUT) as resp:
             return 200 <= resp.status < 300
     except urllib.error.HTTPError as exc:
+        try:
+            exc.close()
+        except Exception:
+            pass
         return False if exc.code == 401 else None
     except Exception:
         return None
@@ -798,6 +802,12 @@ def token_health():
     if not isinstance(store, dict):
         return []
     now = int(time.time())
+    # 令牌被续期替换后旧 AT 的探活缓存不再有用：顺手清理 1 小时前的条目，避免长期运行缓存无界增长
+    with _TOKEN_PROBE_LOCK:
+        stale = [k for k, v in _TOKEN_PROBE_CACHE.items()
+                 if now - int((v or {}).get("checked") or 0) > 3600]
+        for k in stale:
+            _TOKEN_PROBE_CACHE.pop(k, None)
     result = []
     nicks = _account_nicknames()
     for idx, (key, entry) in enumerate(store.items(), 1):
@@ -1091,26 +1101,29 @@ def build_overview():
         "busy": _workbuddy_busy(),
         "token_health": token_health(),
         "doubao": _doubao_summary_safe(),
-        "meta": {"host": HOST, "port": PORT, "version": "3.0.0", "token_auth": bool(DASH_TOKEN)},
+        "meta": {"host": HOST, "port": PORT, "version": "3.1.0", "token_auth": bool(DASH_TOKEN)},
     }
 
 
 _GZIP_CACHE = {}
+_GZIP_CACHE_LOCK = threading.Lock()
 
 
 def _gzip_cached(path, body):
-    """静态资源体积较大且手机链路慢，压缩结果按 路径+mtime+大小 缓存复用。"""
+    """静态资源体积较大且手机链路慢，压缩结果按 路径+mtime+大小 缓存复用（加锁防多线程并发写坏缓存）。"""
     try:
         st = os.stat(path)
         key = (path, st.st_mtime_ns, st.st_size)
     except OSError:
         key = (path, 0, len(body))
-    for old_key in [k for k in _GZIP_CACHE if k[0] == path and k != key]:
-        _GZIP_CACHE.pop(old_key, None)
-    cached = _GZIP_CACHE.get(key)
+    with _GZIP_CACHE_LOCK:
+        cached = _GZIP_CACHE.get(key)
     if cached is None:
         cached = gzip.compress(body, 6)
-        _GZIP_CACHE[key] = cached
+        with _GZIP_CACHE_LOCK:
+            for old_key in [k for k in _GZIP_CACHE if k[0] == path and k != key]:
+                _GZIP_CACHE.pop(old_key, None)
+            _GZIP_CACHE[key] = cached
     return cached
 
 

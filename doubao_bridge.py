@@ -611,9 +611,9 @@ def doubao_slots() -> tuple:
 
 
 @contextlib.contextmanager
-def _run_file_lock():
+def _run_file_lock(home=None):
     """跨进程豆包执行锁：手动（看板）与定时（wbdaily）共用，防止两个进程同时跑 doubao_checkin。"""
-    lock_path = doubao_home() / "logs" / "doubao_run.lock"
+    lock_path = (Path(home) if home is not None else doubao_home()) / "logs" / "doubao_run.lock"
     fd = None
     acquired = False
     try:
@@ -751,8 +751,8 @@ def _maybe_prewarm_async() -> None:
 
 
 def build_overview() -> dict:
-    _maybe_prewarm_async()
     """豆包页完整数据：本地账本状态 + 7 天历史 + 下次排程（纯本地读）。"""
+    _maybe_prewarm_async()
     dc = load_dc()
     if dc is None:
         return {"ok": False, "available": False, "error": f"豆包签到模块不可用（{doubao_home()}）"}
@@ -788,6 +788,17 @@ def build_overview() -> dict:
             if st in ("unchecked", "ready") and a.get("last_state") == "auth_expired":
                 eff_st = "auth_expired"
             eff_label = "已停用" if not enabled else labels.get(eff_st, eff_st)
+            live_panel = a.get("live_panel") or {}
+            # reward 语义严格限定为「今日已实际入账的奖励」：只有今天已签/已领取的账号才回退展示面板里的今日奖励面额；
+            # 未签账号的面额（today_reward）只通过 live_panel 供详情页展示「今日签到后可领」，不得在总览标成已入账。
+            done_today = eff_st in OK_STATES
+            ent_reward = ent.get("reward")
+            if ent_reward is not None:
+                reward_val = ent_reward
+            elif done_today and live_panel.get("today_reward") is not None:
+                reward_val = live_panel.get("today_reward")
+            else:
+                reward_val = None
             rows.append({
                 "name": name,
                 "status": eff_st if enabled else "disabled",
@@ -797,11 +808,11 @@ def build_overview() -> dict:
                 "attempts": ent.get("attempts", 0),
                 "last_at": last_at,
                 "detail": sanitize(str(ent.get("detail") or ""))[:200],
-                "continuous_days": (a.get("live_panel") or {}).get("continuous_days") if (a.get("live_panel") or {}).get("continuous_days") is not None else ent.get("continuous_days"),
-                "total_amount": (a.get("live_panel") or {}).get("progress_total") if (a.get("live_panel") or {}).get("progress_total") is not None else ent.get("total_amount"),
-                "reward": ent.get("reward") if ent.get("reward") is not None else (a.get("live_panel") or {}).get("today_reward"),
-                "available_total": (a.get("live_panel") or {}).get("available_total") if (a.get("live_panel") or {}).get("available_total") is not None else ent.get("available_total"),
-                "total_days": (a.get("live_panel") or {}).get("total_days") if (a.get("live_panel") or {}).get("total_days") is not None else ent.get("total_days"),
+                "continuous_days": live_panel.get("continuous_days") if live_panel.get("continuous_days") is not None else ent.get("continuous_days"),
+                "total_amount": live_panel.get("progress_total") if live_panel.get("progress_total") is not None else ent.get("total_amount"),
+                "reward": reward_val,
+                "available_total": live_panel.get("available_total") if live_panel.get("available_total") is not None else ent.get("available_total"),
+                "total_days": live_panel.get("total_days") if live_panel.get("total_days") is not None else ent.get("total_days"),
                 "live_panel_at": a.get("live_panel_at") or "",
                 "added_at": a.get("added_at") or "",
                 "cookie_updated_at": a.get("cookie_updated_at") or a.get("updated_at") or a.get("added_at") or "",
@@ -825,8 +836,8 @@ def build_overview() -> dict:
             files = sorted(ldir.glob("*.json"))[-7:]
             for f in files:
                 try:
-                    led = json.loads(f.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
+                    led = _cached_ledger(f.stem)
+                except Exception:
                     continue
                 accs = led.get("accounts") if isinstance(led.get("accounts"), dict) else {}
                 states = [v.get("status") for v in accs.values() if isinstance(v, dict)]
@@ -1038,7 +1049,7 @@ def _upsert_account(dc, cookie: str, label: str = "", account_key: str = "", for
             target["cookie_updated_at"] = ts
             if account_key:
                 target["account_key"] = account_key
-            if (explicit_name and label) or not existing.get("name"):
+            if (explicit_name and label) or not (existing or {}).get("name"):
                 target["name"] = final_name
             else:
                 final_name = target["name"]
@@ -1733,7 +1744,10 @@ def live_check(body: dict) -> tuple[int, dict]:
         accounts = [a for a in accounts if a.get("name") == only_name]
         if not accounts:
             return 404, {"ok": False, "error": f"找不到豆包账号「{only_name}」"}
-    timeout = float((cfg.get("settings") or {}).get("timeout_seconds", getattr(dc, "TIMEOUT_DEFAULT", 20)))
+    try:
+        timeout = float((cfg.get("settings") or {}).get("timeout_seconds", getattr(dc, "TIMEOUT_DEFAULT", 20)))
+    except (TypeError, ValueError):
+        timeout = float(getattr(dc, "TIMEOUT_DEFAULT", 20))
     out = []
     meta_updates = {}
     panel_cache = {}
@@ -1751,7 +1765,8 @@ def live_check(body: dict) -> tuple[int, dict]:
                     new_ck = dc.pop_refreshed_cookie() or ""
                 except Exception:
                     new_ck = ""
-        except dc.ApiError as exc:
+        except Exception as exc:
+            # ApiError 与任意意外异常（如字段结构异常）都只把本账号标为查询失败，绝不拖垮整批只读查询
             return i, {"name": name, "state": "read_failed", "label": "查询失败", "msg": sanitize(str(exc))[:120]}, None, None, None
         st = d.get("state", "?")
         item = {"name": name, "state": st, "label": STATUS_LABELS.get(st, st)}
@@ -1830,23 +1845,35 @@ def live_check(body: dict) -> tuple[int, dict]:
                             item["live_panel_at"] = ts_now
                 dc.save_config(latest)
             # 同步更新今日账本的今日奖励展示字段（不增加领取尝试次数 attempts）
+            # 与 cmd_run 共用豆包执行锁：若此刻有签到任务正在写账本，本次只更新配置与回执，不抢写账本避免覆盖结果
             try:
-                day_k = dc.today_key()
-                led = dc.load_ledger(day_k)
-                touched = False
-                for nm, tup in meta_updates.items():
-                    d = tup[2]
-                    if d.get("state") in ("ready", "already"):
-                        ent_l = led.get("accounts", {}).get(nm)
-                        if isinstance(ent_l, dict):
+                with _run_file_lock(dc.home_dir()) as _ledger_ok:
+                    if not _ledger_ok:
+                        raise RuntimeError("checkin running, skip ledger sync")
+                    day_k = dc.today_key()
+                    led = dc.load_ledger(day_k)
+                    touched = False
+                    accs_l = led.setdefault("accounts", {})
+                    for nm, tup in meta_updates.items():
+                        d = tup[2]
+                        if d.get("state") in ("ready", "already"):
+                            ent_l = accs_l.get(nm)
+                            if not isinstance(ent_l, dict):
+                                # 当日账本尚无该账号记录（例如仅只读核实过）：建立展示条目但不增加领取尝试次数
+                                ent_l = {"attempts": 0, "history": []}
+                                accs_l[nm] = ent_l
+                            if d.get("state") == "already":
+                                ent_l["status"] = "already"
+                            elif ent_l.get("status") in (None, "unchecked"):
+                                ent_l["status"] = "ready"
                             ent_l["reward"] = d.get("reward_amount")
                             ent_l["continuous_days"] = d.get("continuous_days")
                             ent_l["total_amount"] = d.get("total_amount")
                             if nm in panel_cache and panel_cache[nm].get("available_total") is not None:
                                 ent_l["available_total"] = panel_cache[nm].get("available_total")
                             touched = True
-                if touched:
-                    dc.save_ledger(led)
+                    if touched:
+                        dc.save_ledger(led)
             except Exception:
                 pass
         except Exception:
@@ -1926,10 +1953,33 @@ def rename_account(body: dict) -> tuple[int, dict]:
                     led = json.loads(f.read_text(encoding="utf-8"))
                     accs = led.get("accounts") if isinstance(led.get("accounts"), dict) else None
                     if accs is not None and old_name in accs:
-                        # 若目标名在账本已存在记录，保留较新/更完整的一份且不丢弃旧 key 数据（转移后删旧键）
-                        if new_name not in accs:
-                            accs[new_name] = accs[old_name]
-                        del accs[old_name]
+                        old_ent = accs.pop(old_name)
+                        cur_ent = accs.get(new_name)
+                        if isinstance(cur_ent, dict) and isinstance(old_ent, dict):
+                            # 目标名在账本里已有历史记录（例如曾用过的名字）：按较新一份为主，合并两边 history 去重，绝不静默丢数据
+                            old_last = str(old_ent.get("last_at") or "")
+                            cur_last = str(cur_ent.get("last_at") or "")
+                            base, other = (old_ent, cur_ent) if old_last > cur_last else (cur_ent, old_ent)
+                            merged = dict(base)
+                            hist, seen_h = [], set()
+                            for h in list(old_ent.get("history") or []) + list(cur_ent.get("history") or []):
+                                if not isinstance(h, dict):
+                                    continue
+                                hk = (str(h.get("at") or ""), str(h.get("state") or ""))
+                                if hk in seen_h:
+                                    continue
+                                seen_h.add(hk)
+                                hist.append(h)
+                            hist.sort(key=lambda h: str(h.get("at") or ""))
+                            if hist:
+                                merged["history"] = hist[-20:]
+                            try:
+                                merged["attempts"] = max(int(old_ent.get("attempts") or 0), int(cur_ent.get("attempts") or 0))
+                            except (TypeError, ValueError):
+                                pass
+                            accs[new_name] = merged
+                        else:
+                            accs[new_name] = old_ent
                         tmp_f = f.with_name(f".{f.name}.{secrets.token_hex(4)}.tmp")
                         tmp_f.write_text(json.dumps(led, ensure_ascii=False, indent=2), encoding="utf-8")
                         os.chmod(str(tmp_f), 0o600)
@@ -2035,15 +2085,31 @@ def account_detail(body: dict) -> tuple[int, dict]:
         return 404, {"ok": False, "error": f"找不到豆包账号「{name}」"}
 
     panel_error = ""
+    panel_checked = False
     if not local_only:
         cfg = dc.load_config()
         acct = next((a for a in (cfg.get("accounts") or []) if str(a.get("name")) == name), None)
         if acct and acct.get("enabled") is not False and hasattr(dc, "query_reward_panel"):
-            timeout = float((cfg.get("settings") or {}).get("timeout_seconds", getattr(dc, "TIMEOUT_DEFAULT", 20)))
             try:
-                panel = dc.query_reward_panel(acct.get("cookie", ""), dc.seed_for(acct), min(float(timeout), 20.0))
-                exp_ms = dc.pop_refreshed_cookie_exp() if hasattr(dc, "pop_refreshed_cookie_exp") else None
+                timeout = float((cfg.get("settings") or {}).get("timeout_seconds", getattr(dc, "TIMEOUT_DEFAULT", 20)))
+            except (TypeError, ValueError):
+                timeout = float(getattr(dc, "TIMEOUT_DEFAULT", 20))
+            try:
+                panel = dc.query_reward_panel(acct.get("cookie", ""), dc.seed_for(acct), min(timeout, 20.0))
+                new_ck = ""
+                if hasattr(dc, "pop_refreshed_cookie"):
+                    try:
+                        new_ck = dc.pop_refreshed_cookie() or ""
+                    except Exception:
+                        new_ck = ""
+                exp_ms = None
+                if hasattr(dc, "pop_refreshed_cookie_exp"):
+                    try:
+                        exp_ms = dc.pop_refreshed_cookie_exp()
+                    except Exception:
+                        exp_ms = None
                 if panel.get("ok"):
+                    panel_checked = bool(panel.get("checked_in_today"))
                     ts_now = beijing_now().isoformat(timespec="seconds")
                     with _config_file_lock(Path(dc.home_dir())):
                         latest = dc.load_config()
@@ -2063,25 +2129,49 @@ def account_detail(body: dict) -> tuple[int, dict]:
                                 a_it["live_panel_at"] = ts_now
                                 a_it["last_state"] = panel.get("detail_state") or a_it.get("last_state")
                                 a_it["last_verified_at"] = ts_now
+                                if new_ck and a_it.get("cookie") != new_ck:
+                                    a_it["cookie"] = new_ck
+                                    a_it["cookie_updated_at"] = ts_now
+                                    a_it["cookie_refresh_reason"] = "上游滑动续期自动捕获"
+                                    try:
+                                        import token_renewal as _tr
+                                        _tr.append_renewal_log({"platform": "doubao", "account": name, "kind": "cookie_slide", "ok": True, "msg": "捕获上游滑动续期 Cookie 并自动保存"})
+                                    except Exception:
+                                        pass
+                                if exp_ms:
+                                    try:
+                                        a_it["cookie_expires_at"] = int(exp_ms)
+                                    except (TypeError, ValueError):
+                                        pass
                         dc.save_config(latest)
                     # 同步今日账本展示字段（不增加领取尝试次数 attempts）
                     try:
-                        led = dc.load_ledger(dc.today_key())
-                        ent = led.get("accounts", {}).get(name)
-                        if isinstance(ent, dict):
-                            # today_reward 是「今日可领面额」而非「已领奖励」，只有官方确认今日已签时才补齐 reward
-                            if panel.get("checked_in_today") and ent.get("reward") is None:
-                                ent["reward"] = panel.get("today_reward")
-                            ent["continuous_days"] = panel.get("continuous_days")
-                            ent["total_amount"] = panel.get("progress_total")
-                            ent["total_days"] = panel.get("total_days")
-                            if panel.get("available_total") is not None:
-                                ent["available_total"] = panel.get("available_total")
-                            if panel.get("checked_in_today") and ent.get("status") in ("unchecked", "ready", "no_activity", "risk_fused", "read_failed", None):
-                                ent["status"] = "already"
-                                ent["label_state"] = "already"
-                                ent["terminal"] = True
-                            dc.save_ledger(led)
+                        with _run_file_lock(dc.home_dir()) as _ledger_ok:
+                            if not _ledger_ok:
+                                raise RuntimeError("checkin running, skip ledger sync")
+                            led = dc.load_ledger(dc.today_key())
+                            if "date" not in led:
+                                led["date"] = dc.today_key()
+                            accs = led.setdefault("accounts", {})
+                            ent = accs.get(name)
+                            if not isinstance(ent, dict) and panel.get("checked_in_today"):
+                                # 账本尚无该账号当日记录（例如只在官网手签过）：补建条目用于展示，不增加领取尝试次数
+                                ent = {"attempts": 0, "history": []}
+                                accs[name] = ent
+                            if isinstance(ent, dict):
+                                # today_reward 是「今日可领面额」而非「已领奖励」，只有官方确认今日已签时才补齐 reward
+                                if panel.get("checked_in_today") and ent.get("reward") is None:
+                                    ent["reward"] = panel.get("today_reward")
+                                ent["continuous_days"] = panel.get("continuous_days")
+                                ent["total_amount"] = panel.get("progress_total")
+                                ent["total_days"] = panel.get("total_days")
+                                if panel.get("available_total") is not None:
+                                    ent["available_total"] = panel.get("available_total")
+                                if panel.get("checked_in_today") and ent.get("status") in ("unchecked", "ready", "no_activity", "risk_fused", "read_failed", None):
+                                    ent["status"] = "already"
+                                    ent["label_state"] = "already"
+                                    ent["terminal"] = True
+                                dc.save_ledger(led)
                     except Exception:
                         pass
                     if refresh and hasattr(dc, "append_event"):
@@ -2093,6 +2183,16 @@ def account_detail(body: dict) -> tuple[int, dict]:
                         })
                 else:
                     panel_error = panel.get("msg") or "查询未返回签到面板数据"
+                    # 面板明确返回登录失效时，把账号 last_state 标为 auth_expired，让总览/侧栏立即标红并可提示重登
+                    if panel.get("detail_state") == "auth_expired":
+                        ts_now = beijing_now().isoformat(timespec="seconds")
+                        with _config_file_lock(Path(dc.home_dir())):
+                            latest = dc.load_config()
+                            for a_it in latest.get("accounts") or []:
+                                if str(a_it.get("name")) == name:
+                                    a_it["last_state"] = "auth_expired"
+                                    a_it["last_verified_at"] = ts_now
+                            dc.save_config(latest)
             except Exception as exc:
                 panel_error = sanitize(str(exc))[:120]
         elif acct and acct.get("enabled") is False:
@@ -2107,8 +2207,13 @@ def account_detail(body: dict) -> tuple[int, dict]:
     panel_out = dict(acct2.get("live_panel") or {})
     panel_at = acct2.get("live_panel_at") or ""
 
-    # 当日签到奖励兜底：若 row.reward 仍空但 panel 有今日奖励则补齐
-    if row.get("reward") is None and panel_out.get("today_reward") is not None:
+    # 本次面板实时确认今日已签时，即使账本写入失败/账本尚无条目，返回给前端的 row 也必须与面板一致
+    if panel_checked and row.get("status") not in OK_STATES:
+        row["status"] = "already"
+        row["label"] = "今日已签"
+    # 当日签到奖励兜底：仅当今日已签/已领取时补齐；未签时面板里只是「可领面额」，不得写成 row.reward
+    if (row.get("reward") is None and panel_out.get("today_reward") is not None
+            and row.get("status") in OK_STATES):
         row["reward"] = panel_out.get("today_reward")
 
     # 签到明细流水 + 中文标签
@@ -2149,7 +2254,10 @@ def list_events(body: dict) -> tuple[int, dict]:
     if dc is None:
         return 503, {"ok": False, "error": "豆包签到模块未加载"}
     body = body or {}
-    limit = max(1, min(int(body.get("limit") or 100), 300))
+    try:
+        limit = max(1, min(int(body.get("limit") or 100), 300))
+    except (TypeError, ValueError):
+        limit = 100
     name = str(body.get("name") or "").strip() or None
     events = dc.read_events(days=30, name=name, limit=limit) if hasattr(dc, "read_events") else []
     _enrich_event_labels(events)

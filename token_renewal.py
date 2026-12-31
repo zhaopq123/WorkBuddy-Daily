@@ -832,13 +832,19 @@ def run_doubao_heartbeat(force: bool = False, source: str = "auto", jitter_max: 
 
         for i, (idx, a) in enumerate(to_send):
             if i > 0:
+                # 先看预算再决定是否还要等号间间隔：预算已耗尽时立即顺延，不白睡一个随机间隔拖到前端超时
+                if (time.time() - send_start_ts) >= budget_sec:
+                    deferred = len(to_send) - i
+                    break  # 超出本轮预算：剩余号留待下个本地检查点，不硬撑超时
                 lo, hi = float(inter_gap[0]), float(inter_gap[1])
                 gap = rng.uniform(min(lo, hi), max(lo, hi)) if hi > 0 else 0.0
                 if gap > 0:
-                    sleep_fn(gap)
-                if (time.time() - send_start_ts) > budget_sec:
+                    remaining = budget_sec - (time.time() - send_start_ts)
+                    if remaining > 0:
+                        sleep_fn(min(gap, remaining))
+                if (time.time() - send_start_ts) >= budget_sec:
                     deferred = len(to_send) - i
-                    break  # 超出本轮预算：剩余号留待下个本地检查点，不硬撑超时
+                    break
             name = str(a.get("name") or f"账号{idx + 1}")
             ktuple = (name, str(a.get("account_key") or a.get("seed") or ""))
             try:

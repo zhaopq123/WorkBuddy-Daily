@@ -171,6 +171,8 @@ def upcoming_runs(now=None, limit=6):
     if b_times:
         next_beat = min(next_at(hm) for hm in b_times)
         items.append((next_beat, "doubao_beat", "豆包心跳保活"))
+    next_renew = next_at((8, 55))
+    items.append((next_renew, "token_renew", "Token 自动续期检查"))
     items.sort(key=lambda item: item[0])
     return [{"time": at.strftime("%Y-%m-%d %H:%M"), "kind": kind, "label": label}
             for at, kind, label in items[:limit]]

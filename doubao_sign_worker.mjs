@@ -479,6 +479,8 @@ async function handleSign(body) {
   if (pre && pre.code === 0) {
     if (!pre.hasTask) return { state: 'no_task', code: 0, msg: '账号无每日签到任务', dispatched: false, total_ms: Date.now() - t0 };
     if (pre.checked) return { state: 'already', code: 0, msg: '浏览器内复查今日已签，未发送写请求', dispatched: false, total_ms: Date.now() - t0 };
+  } else if (pre && pre.code === 710012001) {
+    return { state: 'auth_expired', code: 710012001, msg: '浏览器内复查任务面板返回登录失效（未发送写请求）', dispatched: false, total_ms: Date.now() - t0, timings };
   }
 
   const tms = Date.now();

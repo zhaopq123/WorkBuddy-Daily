@@ -12,8 +12,9 @@
 安全策略（重要）：
   1. 永远先只读任务面板，确认有 daily_signin 任务且今天未签，才发领取请求；
   2. 领取（写）走 vivo 真 Chrome 官网页内链路（UID校验 -> launch 预热 msToken -> detail 未签复查 -> bdms 原生签 a_bogus -> 单次 checkin -> detail 复核）；
-     一旦触发 710010702 立即记 risk_fused 当天硬熔断：当天自动与手动（含 refresh_checked）绝不再发写请求；其它写失败当天不重试；
-  3. 只有「读」失败（网络 / 5xx）才会在当天后续定时轮次里自动重试。
+     每次调用最多放行 1 个写请求；710010702 记 risk_fused、写失败/结果未知只记状态不锁当天（2026-12-31 按用户指令取消当天硬熔断），
+     下一个排程时点或手动点击可继续尝试；只有 claimed/already/no_task/auth_expired 为当天终态；
+  3. 单轮内多个账号按真实写请求间隔串行，只读失败只影响该账号；所有写请求均经过 Fetch 出口双签名硬闸（缺 a_bogus/msToken 本地掐死 0 字节外发）。
 """
 
 from __future__ import annotations
@@ -563,6 +564,11 @@ def _http_post(path: str, cookie: str, payload: dict, seed: str, timeout: float,
             raw = exc.read()
         except Exception:
             raw = b""
+        finally:
+            try:
+                exc.close()
+            except Exception:
+                pass
     except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
         reason = getattr(exc, "reason", exc)
         raise ApiError(f"网络错误：{reason}") from None
@@ -638,7 +644,14 @@ def _parse_quota_buckets(qdata: dict) -> tuple[list[dict], int | None]:
             used = int(round(_num(it.get("used_amount"))))
             rem = max(0, tot - used)
             end_ms = it.get("end_time")
-            end_dt = datetime.fromtimestamp(end_ms / 1000, TZ8) if end_ms else None
+            try:
+                end_ms = float(end_ms) if end_ms not in (None, "") else None
+            except (TypeError, ValueError):
+                end_ms = None
+            try:
+                end_dt = datetime.fromtimestamp(end_ms / 1000, TZ8) if end_ms else None
+            except (OverflowError, OSError, ValueError):
+                end_ms, end_dt = None, None
             days_left = round((end_ms - now_ms) / 86400000.0, 1) if end_ms else None
             if rem <= 0:
                 st_label, st_kind = "已用完", "used"
@@ -795,11 +808,11 @@ def _proot_rootfs_tmp() -> str | None:
 
 def _run_browser_signer_cold(cookie: str, expected_uid: str = "", settings: dict | None = None,
                              timeout: float = TIMEOUT_DEFAULT, intercept_mode: str = "") -> tuple[dict | None, bool]:
-    if "unittest" in sys.modules and os.environ.get("DB_ALLOW_REAL_BROWSER_IN_TEST") != "1":
-        raise ApiError("单测环境默认禁用真实浏览器（0 写请求）")
     """在 vivo proot Ubuntu 内调用真 Chrome 浏览器签到脚本 doubao_browser_sign.mjs。
     返回 (result_dict_or_None, write_dispatched)。Cookie 经 proot /tmp 下 0600 临时文件传递，用完即删。
     """
+    if "unittest" in sys.modules and os.environ.get("DB_ALLOW_REAL_BROWSER_IN_TEST") != "1":
+        raise ApiError("单测环境默认禁用真实浏览器（0 写请求）")
     settings = settings or {}
     rootfs_tmp = _proot_rootfs_tmp()
     if rootfs_tmp is None:
@@ -880,8 +893,9 @@ def _sign_worker_script() -> Path:
 
 
 def _sign_worker_state_dir() -> Path:
-    # 固定用仓库内置 state/doubao，所有调用方（wbdash 绑定目录、CLI 子进程、临时脚本）共用同一锁与状态文件
-    return Path(__file__).resolve().parent / "state" / "doubao"
+    # 与 doubao_core 的 home_dir 保持一致（默认仓库 state/doubao，可由 set_home_dir / DOUBAO_CHECKIN_HOME 覆写），
+    # 保证 wbdash 绑定目录、CLI 子进程与临时脚本共用同一锁与状态文件。
+    return Path(home_dir())
 
 
 def _sign_worker_state_path() -> Path:
@@ -1125,7 +1139,7 @@ def _run_browser_signer(cookie: str, expected_uid: str = "", settings: dict | No
 def post_checkin(cookie: str, seed: str, timeout: float = TIMEOUT_DEFAULT, settings: dict | None = None,
                  expected_uid: str = "", intercept_mode: str = "") -> dict:
     """真浏览器页内原生签名签到（UID校验 -> msToken 预热 -> detail 复查 -> bdms 签 a_bogus -> 单次 checkin）。
-    写前安全条件不满足时返回 read_failed（未发写请求、不熔断）；触发 710010702 返回 risk_fused 当天硬熔断。
+    写前安全条件不满足时返回 read_failed（未发写请求）；触发 710010702 返回 risk_fused（只记状态，不锁当天）。
     """
     try:
         result, dispatched = _run_browser_signer(
@@ -1237,6 +1251,9 @@ def read_events(days: int = 30, name: str | None = None, limit: int = 80) -> lis
         for r in out:
             legacy_cutoff.add((str(r.get("ts") or "")[:19], str(r.get("name") or ""), str(r.get("result") or "")))
         ledger_extra = []
+        seen_keys = set()
+        for r in out:
+            seen_keys.add((str(r.get("ts") or "")[:16], str(r.get("name") or ""), str(r.get("result") or "")))
         for i in range(min(max(1, days), 30)):
             d_str = (today_d - timedelta(days=i)).strftime("%Y-%m-%d")
             lp = ledger_file(d_str)
@@ -1255,8 +1272,9 @@ def read_events(days: int = 30, name: str | None = None, limit: int = 80) -> lis
                     at = str(h.get("at") or "")[:19].replace("T", " ")
                     st_v = str(h.get("state") or "")
                     iso_key = at.replace(" ", "T")
-                    if any(str(r.get("ts") or "").startswith(iso_key[:16]) and r.get("name") == nm and r.get("result") == st_v for r in out):
+                    if (iso_key[:16], nm, st_v) in seen_keys:
                         continue
+                    seen_keys.add((iso_key[:16], nm, st_v))
                     label_map = {"claimed": "签到成功", "already": "今日已签", "ready": "今日未签", "auth_expired": "登录失效", "no_task": "无签到任务", "read_failed": "查询失败", "write_failed": "领取失败"}
                     ledger_extra.append({
                         "ts": at,
@@ -1293,30 +1311,18 @@ def record(ledger: dict, name: str, state: str, **extra) -> dict:
 
 
 def prune_old_ledgers(keep_days: int = 60) -> None:
-    d = data_dir() / "ledger"
-    if not d.is_dir():
-        return
+    """清理超过保留期的每日账本与签到流水文件（按文件名日期判断，不误删非日期文件）。"""
     cutoff = now() - timedelta(days=keep_days)
-    for f in d.glob("*.json"):
-        try:
-            if datetime.strptime(f.stem, "%Y-%m-%d").replace(tzinfo=TZ8) < cutoff:
-                f.unlink()
-        except (ValueError, OSError):
-            pass
-
-
-# --------------------------------------------------------------------------
-# 可选通知：Server酱
-# --------------------------------------------------------------------------
-
-def serverchan_send(key: str, title: str, desp: str) -> None:
-    try:
-        data = urllib.parse.urlencode({"title": title[:32], "desp": desp}).encode("utf-8")
-        req = urllib.request.Request(f"https://sctapi.ftqq.com/{key}.send", data=data)
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            resp.read()
-    except Exception as exc:  # 通知失败不影响签到结果
-        emit(f"[通知] Server酱推送失败：{exc}")
+    targets = ((data_dir() / "ledger", "*.json"), (data_dir() / "events", "*.jsonl"))
+    for d, pattern in targets:
+        if not d.is_dir():
+            continue
+        for f in d.glob(pattern):
+            try:
+                if datetime.strptime(f.stem, "%Y-%m-%d").replace(tzinfo=TZ8) < cutoff:
+                    f.unlink()
+            except (ValueError, OSError):
+                pass
 
 
 # --------------------------------------------------------------------------
@@ -1709,9 +1715,6 @@ def cmd_run(args) -> int:
         except Exception:
             pass
         emit(f"汇总：{'; '.join(lines) if lines else '无账号处理'}")
-        key = str(settings.get("serverchan_key") or "").strip()
-        if key and lines:
-            serverchan_send(key, f"豆包签到 {day}", "\n\n".join(lines))
 
     if args.dry:
         return 0
@@ -1849,11 +1852,12 @@ def cmd_cron(args) -> int:
         kept.insert(0, "PATH=/data/data/com.termux/files/usr/bin:/usr/local/bin:/usr/bin:/bin")
 
     py = shlex.quote(sys.executable)
+    script = shlex.quote(str(Path(__file__).resolve()))
     d = shlex.quote(str(home_dir()))
     (home_dir() / "logs").mkdir(parents=True, exist_ok=True)
     lines = [CRON_MARK_BEGIN]
     for spec in CRON_TIMES:
-        lines.append(f"{spec} cd {d} && mkdir -p logs && {py} doubao_checkin.py run >> {d}/logs/cron.log 2>&1")
+        lines.append(f"{spec} cd {d} && mkdir -p logs && DOUBAO_CHECKIN_HOME={d} {py} {script} run >> {d}/logs/cron.log 2>&1")
     lines.append(CRON_MARK_END)
     _cron_write("\n".join(kept + lines) + "\n")
     print("已安装 crontab 标记块（每天 08:00 自动签到）：")
@@ -1892,7 +1896,7 @@ def build_parser() -> argparse.ArgumentParser:
     a = sub.add_parser("run", help="签到：先只读确认，未签才领取（每个账号每天最多一次写请求）")
     a.add_argument("--dry", action="store_true", help="只读预演，不发送领取请求")
     a.add_argument("--account", help="只处理某一个账号")
-    a.add_argument("--interval", type=float, default=None, help="账号之间的间隔秒数（默认 10）")
+    a.add_argument("--interval", type=float, default=None, help="相邻真实写请求之间的最小间隔秒数（默认 3）")
     a.add_argument("--refresh-checked", action="store_true", help="手动模式：对已终态/熔断账号也做一次只读核实（绝不发送写请求）")
     a.set_defaults(func=cmd_run)
 

@@ -10,7 +10,7 @@ WorkBuddy 签到 / 积分 / 成长任务 · 豆包天天领额度与批次明细
 [![Gitee](https://img.shields.io/badge/Gitee-zhaopq%2Fai--checkin-c71d23?style=for-the-badge&logo=gitee&logoColor=white)](https://gitee.com/zhaopq/ai-checkin)
 [![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Vue](https://img.shields.io/badge/Vue-3-42b883?style=for-the-badge&logo=vue.js&logoColor=white)](https://vuejs.org/)
-[![Version](https://img.shields.io/badge/Version-3.0.0-0f766e?style=for-the-badge)](https://github.com/zhaopq123/ai-checkin)
+[![Version](https://img.shields.io/badge/Version-3.1.0-0f766e?style=for-the-badge)](https://github.com/zhaopq123/ai-checkin)
 [![License](https://img.shields.io/badge/License-MIT-2ea44f?style=for-the-badge)](LICENSE)
 
 [✨ 功能特色](#-功能特色) · [🖼️ 界面预览](#️-界面预览) · [🚀 快速开始](#-快速开始) · [📁 项目结构](#-项目结构) · [🧪 测试](#-测试) · [📄 来源与许可](#-来源与许可说明)
@@ -29,7 +29,7 @@ WorkBuddy 签到 / 积分 / 成长任务 · 豆包天天领额度与批次明细
 
 ---
 
-## ✨ 功能特色（v3.0.0）
+## ✨ 功能特色（v3.1.0）
 
 ### 1. 双平台对称看板与总览
 - **侧边栏镜像分组**：WorkBuddy 组（签到操作中心 + 各账号）与豆包组（签到操作中心 + 各账号）结构对称，一眼直达。
@@ -196,6 +196,7 @@ python3 -m unittest discover -s tests -v
 
 | 日期 | 内容 |
 | --- | --- |
+| 2026-12-31 | **v3.1.0**：全面 debug 与体验优化——修复豆包未签账号今日奖励面额被误标为「已入账」、详情页滑动续期 Cookie/过期时间未落盘、面板返回登录失效未标红、重命名合并同名账本丢历史、扫码过期自动刷新并发风暴、关闭登录弹窗后短信倒计时卡死、恢复默认排程仍写旧时点、复制 Cookie 提取代码按钮无实现、排程/下次执行把豆包心跳与 Token 续期错标成补签/WB 等问题；会话心跳预算耗尽立即顺延不再空睡间隔；豆包旧 Server 酱推送残留代码清理；调度器下次排程补充每日 08:55 Token 续期检查 |
 | 2026-12-30 | **v3.0.0**：双平台对称总览与合并账号表、「记录与日志」四合一 Tab、豆包当前可用赠送额度与批次到期明细 / 阶段奖励 / 明细流水、Token 自动续期与阈值配置、官方无头浏览器扫码桥接入与多种登录体验优化 |
 | 2026-12-30 | **v2.0.0**：整体更名为「AI 签到台 · ai-checkin」，豆包核心内置 `doubao_core.py` 自包含，彻底移除对独立 `Doubao-Checkin` 子系统的依赖 |
 | 2026-12-16 | 开源发布：多账号可视化看板、操作中心、微信扫码登录、账号过期与删除、轻量调度器 |
