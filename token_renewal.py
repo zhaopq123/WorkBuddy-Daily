@@ -141,7 +141,33 @@ def load_settings() -> dict:
     return out
 
 
+@contextlib.contextmanager
+def _locked_file(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if os.name != "nt":
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        if os.name != "nt":
+            try:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        os.close(fd)
+
+
 def save_settings(body: dict) -> dict:
+    """跨进程加锁做 read-modify-write，避免多页面并发保存设置互相覆盖丢字段。"""
+    state_dir().mkdir(parents=True, exist_ok=True)
+    with _locked_file(state_dir() / _SETTINGS_LOCK_FILE):
+        return _save_settings_impl(body)
+
+
+def _save_settings_impl(body: dict) -> dict:
     cur = load_settings()
     body = body or {}
     if "wb_auto_enabled" in body:
@@ -303,12 +329,17 @@ def summary() -> dict:
     s = load_settings()
     wbs = wb_token_overview()
     min_days = min((x["days_left"] for x in wbs if x.get("days_left") is not None), default=None)
+    bstate = _load_beat_state()
+    cd_until = float(bstate.get("backoff_until") or 0)
+    cd_active = cd_until > time.time()
     return {
         "ok": True,
         "settings": s,
         "wb_tokens": wbs,
         "doubao_cookies": doubao_cookie_overview(),
         "min_wb_days_left": min_days,
+        "beat_cooldown_until": int(cd_until) if cd_active else None,
+        "beat_cooldown_text": _fmt_dt(cd_until) if cd_active else "",
         "logs": read_renewal_log(80),
     }
 
@@ -675,10 +706,81 @@ def _iso_to_ts(val) -> float:
         return 0.0
 
 
+def _select_beat_candidates(cfg: dict, bstate: dict, force: bool, interval_hours: int, now_ts: float):
+    """纯内存筛选本轮待心跳账号与跳过原因（0 网络、0 锁）。
+    返回 (to_send, skips_dict, early_response_or_None)。"""
+    interval_sec = interval_hours * 3600
+    backoff_until = float(bstate.get("backoff_until") or 0)
+    if backoff_until > now_ts:
+        msg = f"限流保护冷却中（至 {_fmt_dt(backoff_until)}），为防止触发风控本次未发送任何心跳"
+        return [], {}, {"ok": True, "executed": False, "cooldown": True, "cooldown_until": int(backoff_until),
+                        "attempted": 0, "succeeded": 0, "message": msg, "results": []}
+
+    accounts = [a for a in (cfg.get("accounts") or []) if isinstance(a, dict)]
+    if not accounts:
+        return [], {}, {"ok": True, "executed": False, "attempted": 0, "succeeded": 0,
+                        "message": "尚未配置豆包账号，无需心跳", "results": []}
+
+    to_send = []
+    skip_disabled = skip_auth = skip_recent = skip_fresh = skip_backoff = 0
+    for idx, a in enumerate(accounts):
+        if a.get("enabled") is False:
+            skip_disabled += 1
+            continue
+        if (a.get("last_state") or "") == "auth_expired":
+            skip_auth += 1
+            continue
+        if not str(a.get("cookie") or "").strip():
+            skip_auth += 1
+            continue
+        last_attempt_ts = _iso_to_ts(a.get("last_beat_at"))
+        # 硬闸：任何模式（含手动连点/重启）下单号 10 分钟内绝不发第二次
+        if last_attempt_ts and now_ts - last_attempt_ts < MIN_BEAT_GAP_SECONDS:
+            skip_recent += 1
+            continue
+        if not force:
+            last_ok_ts = _iso_to_ts(a.get("last_beat_ok_at")) or (last_attempt_ts if a.get("last_beat_ok") else 0.0)
+            if last_ok_ts and now_ts - last_ok_ts < interval_sec:
+                skip_fresh += 1
+                continue
+            next_allowed_ts = _iso_to_ts(a.get("beat_next_allowed_at"))
+            if next_allowed_ts and now_ts < next_allowed_ts:
+                skip_backoff += 1
+                continue
+        to_send.append((idx, a))
+
+    if not to_send:
+        parts = []
+        if skip_recent:
+            parts.append(f"{skip_recent} 个号在 10 分钟最小间隔内刚发过，防频繁跳过")
+        if skip_fresh:
+            parts.append(f"{skip_fresh} 个号在 {interval_hours} 小时间隔内已成功保活，不重复发送")
+        if skip_backoff:
+            parts.append(f"{skip_backoff} 个号处于退避期")
+        if skip_auth:
+            parts.append(f"{skip_auth} 个登录失效或缺 Cookie 号已跳过")
+        if skip_disabled:
+            parts.append(f"{skip_disabled} 个停用号已跳过")
+        early = {"ok": True, "executed": False, "attempted": 0, "succeeded": 0,
+                 "skipped_fresh": skip_fresh + skip_recent, "skipped_auth": skip_auth, "skipped_disabled": skip_disabled,
+                 "message": "本轮无需心跳：" + ("；".join(parts) if parts else "无可心跳账号"), "results": []}
+        return [], {}, early
+
+    skips = {"skip_recent": skip_recent, "skip_fresh": skip_fresh, "skip_backoff": skip_backoff,
+             "skip_auth": skip_auth, "skip_disabled": skip_disabled}
+    return to_send, skips, None
+
+
 def run_doubao_heartbeat(force: bool = False, source: str = "auto", jitter_max: float = 0.0,
                         inter_gap=None, sleep_fn=None, rng=None, timeout: float = 15.0,
                         beat_fn=None) -> dict:
-    """执行一轮豆包会话心跳保活（严格防频繁、防并发、防静默失效）。"""
+    """执行一轮豆包会话心跳保活（严格防频繁、防并发、防静默失效）。
+
+    时序设计：
+      1) 锁外毫秒级预筛：没到点的 4h 本地检查直接退出，不睡觉也不占锁；
+      2) 自动随机抖动在锁外睡：手动点按钮不会被自动任务的抖动阻塞；
+      3) 拿非阻塞互斥锁后重读最新配置/设置复筛：抖动期间若手动已心跳，自动轮自动跳过不重复发。
+    """
     s = load_settings()
     if not force and not s["db_beat_enabled"]:
         return {"ok": True, "executed": False, "attempted": 0, "succeeded": 0,
@@ -691,74 +793,37 @@ def run_doubao_heartbeat(force: bool = False, source: str = "auto", jitter_max: 
     if inter_gap is None:
         inter_gap = (20.0, 60.0) if is_auto else (5.0, 12.0)
     interval_hours = int(s["db_beat_interval_hours"])
-    interval_sec = interval_hours * 3600
 
+    # 1) 锁外预筛（0 锁、0 外网）：无号到期直接返回
+    _, _, early0 = _select_beat_candidates(_read_doubao_config(), _load_beat_state(), force, interval_hours, time.time())
+    if early0 is not None:
+        return early0
+
+    # 2) 自动随机抖动在锁外执行：不占用互斥锁，手动点击随时可跑
+    if jitter_max and jitter_max > 0 and is_auto:
+        sleep_fn(rng.uniform(0, float(jitter_max)))
+
+    # 3) 拿锁后复筛最新状态（含设置开关与间隔可能在抖动期间被改过）
     with _beat_run_lock() as got_lock:
         if not got_lock:
             return {"ok": True, "executed": False, "busy": True, "attempted": 0, "succeeded": 0,
-                    "message": "另一轮豆包心跳正在执行中，本次未重复发送（防并发保护）", "results": []}
+                    "message": "另一轮豆包心跳正在发送中，本次未重复发送（防并发保护）", "results": []}
 
-        now_ts = time.time()
+        s = load_settings()
+        if not force and not s["db_beat_enabled"]:
+            return {"ok": True, "executed": False, "attempted": 0, "succeeded": 0,
+                    "message": "自动心跳开关刚被关闭，本轮未发送", "results": []}
+        interval_hours = int(s["db_beat_interval_hours"])
         bstate = _load_beat_state()
-        backoff_until = float(bstate.get("backoff_until") or 0)
-        if backoff_until > now_ts:
-            msg = f"限流保护冷却中（至 {_fmt_dt(backoff_until)}），为防止触发风控本次未发送任何心跳"
-            return {"ok": True, "executed": False, "cooldown": True, "cooldown_until": int(backoff_until),
-                    "attempted": 0, "succeeded": 0, "message": msg, "results": []}
-
         cfg = _read_doubao_config()
-        accounts = [a for a in (cfg.get("accounts") or []) if isinstance(a, dict)]
-        if not accounts:
-            return {"ok": True, "executed": False, "attempted": 0, "succeeded": 0,
-                    "message": "尚未配置豆包账号，无需心跳", "results": []}
-
-        to_send = []
-        skip_disabled = skip_auth = skip_recent = skip_fresh = skip_backoff = 0
-        for idx, a in enumerate(accounts):
-            name = str(a.get("name") or f"账号{idx + 1}")
-            if a.get("enabled") is False:
-                skip_disabled += 1
-                continue
-            if (a.get("last_state") or "") == "auth_expired":
-                skip_auth += 1
-                continue
-            if not str(a.get("cookie") or "").strip():
-                skip_auth += 1
-                continue
-            last_attempt_ts = _iso_to_ts(a.get("last_beat_at"))
-            # 硬闸：任何模式（含手动连点/重启）下单号 10 分钟内绝不发第二次
-            if last_attempt_ts and now_ts - last_attempt_ts < MIN_BEAT_GAP_SECONDS:
-                skip_recent += 1
-                continue
-            if not force:
-                last_ok_ts = _iso_to_ts(a.get("last_beat_ok_at")) or (last_attempt_ts if a.get("last_beat_ok") else 0.0)
-                if last_ok_ts and now_ts - last_ok_ts < interval_sec:
-                    skip_fresh += 1
-                    continue
-                next_allowed_ts = _iso_to_ts(a.get("beat_next_allowed_at"))
-                if next_allowed_ts and now_ts < next_allowed_ts:
-                    skip_backoff += 1
-                    continue
-            to_send.append((idx, a))
-
-        if not to_send:
-            parts = []
-            if skip_recent:
-                parts.append(f"{skip_recent} 个号在 10 分钟最小间隔内刚发过，防频繁跳过")
-            if skip_fresh:
-                parts.append(f"{skip_fresh} 个号在 {interval_hours} 小时间隔内已成功保活，不重复发送")
-            if skip_backoff:
-                parts.append(f"{skip_backoff} 个号处于退避期")
-            if skip_auth:
-                parts.append(f"{skip_auth} 个登录失效号已跳过")
-            if skip_disabled:
-                parts.append(f"{skip_disabled} 个停用号已跳过")
-            return {"ok": True, "executed": False, "attempted": 0, "succeeded": 0,
-                    "skipped_fresh": skip_fresh + skip_recent, "skipped_auth": skip_auth, "skipped_disabled": skip_disabled,
-                    "message": "本轮无需心跳：" + ("；".join(parts) if parts else "无可心跳账号"), "results": []}
-
-        if jitter_max and jitter_max > 0 and is_auto:
-            sleep_fn(rng.uniform(0, float(jitter_max)))
+        to_send, skips, early = _select_beat_candidates(cfg, bstate, force, interval_hours, time.time())
+        if early is not None:
+            return early
+        skip_recent = skips["skip_recent"]
+        skip_fresh = skips["skip_fresh"]
+        skip_backoff = skips["skip_backoff"]
+        skip_auth = skips["skip_auth"]
+        skip_disabled = skips["skip_disabled"]
 
         results = []
         updates = {}  # key_tuple -> fields dict
@@ -885,7 +950,7 @@ def run_doubao_heartbeat(force: bool = False, source: str = "auto", jitter_max: 
             summary_parts.append(f"触发限流已停本轮并冷却 24h 至 {_fmt_dt(bstate.get('backoff_until'))}")
         other_fail = sum(1 for r in results if not r["ok"] and r["kind"] != "rate_limited")
         if other_fail:
-            summary_parts.append(f"{other_fail} 个未通过（已退避、不立即重试）")
+            summary_parts.append(f"{other_fail} 个未通过（不立即重试，顺延下轮检查）")
         skip_total = skip_recent + skip_fresh + skip_auth + skip_disabled + skip_backoff
         if skip_total:
             summary_parts.append(f"{skip_total} 个按护栏跳过（间隔内已续 {skip_recent + skip_fresh} / 退避 {skip_backoff} / 失效或停用 {skip_auth + skip_disabled}）")

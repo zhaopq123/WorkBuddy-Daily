@@ -303,6 +303,87 @@ class DoubaoBeatTests(unittest.TestCase):
         self.assertTrue(res2["executed"])
         self.assertEqual(res2["succeeded"], 1)
 
+    def test_empty_precheck_never_sleeps_jitter(self):
+        iso_1d = (tr.beijing_now() - tr.timedelta(days=1)).isoformat(timespec="seconds")
+        self._write_cfg([self._acct("Fresh", last_beat_ok=True, last_beat_ok_at=iso_1d, last_beat_at=iso_1d)])
+        sleeps = []
+        calls = []
+        res = tr.run_doubao_heartbeat(
+            force=False, source="auto", jitter_max=600,
+            sleep_fn=lambda s: sleeps.append(s),
+            beat_fn=lambda *a: calls.append(1),
+        )
+        self.assertFalse(res["executed"])
+        self.assertEqual(sleeps, [], "无号到期时连抖动都不应睡，必须毫秒级退出")
+        self.assertEqual(calls, [])
+
+    def test_auto_jitter_unlocked_and_post_jitter_recheck(self):
+        self._write_cfg([self._acct("A")])
+        beat_calls = []
+        manual_holder = {}
+
+        def beat_ok(c, a, t):
+            beat_calls.append(1)
+            return {"ok": True, "kind": "ok", "message": "success", "http_status": 200}
+
+        def sleep_during_jitter(sec):
+            # 模拟自动轮在抖动 sleep 期间，用户在网页点了「立即心跳保活」
+            self.assertGreater(sec, 20)
+            manual_holder["lock_held_during_jitter"] = tr._BEAT_THREAD_LOCK.locked()
+            manual_holder["res"] = tr.run_doubao_heartbeat(
+                force=True, source="manual", sleep_fn=lambda _: None, beat_fn=beat_ok
+            )
+
+        auto_res = tr.run_doubao_heartbeat(
+            force=False, source="auto", jitter_max=600, sleep_fn=sleep_during_jitter, beat_fn=beat_ok
+        )
+        self.assertFalse(manual_holder.get("lock_held_during_jitter"), "自动抖动期间绝不能持有互斥锁")
+        self.assertTrue(manual_holder["res"].get("executed"), "自动抖动期间手动点击必须能立即执行，不被 busy 挡住")
+        self.assertFalse(auto_res.get("executed"), "自动抖动醒来后应复筛发现已被手动跑过，直接跳过")
+        self.assertEqual(len(beat_calls), 1, "全过程中同一个号外发心跳总次数必须恰好是 1（零重复）")
+
+    def test_non_dict_beat_return_and_summary_cooldown(self):
+        self._write_cfg([self._acct("A")])
+        res = tr.run_doubao_heartbeat(
+            force=True, source="manual", sleep_fn=lambda _: None,
+            beat_fn=lambda *a: None,  # 模拟异常返回非 dict
+        )
+        self.assertTrue(res["executed"])
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["attempted"], 1)
+        saved = self._read_cfg()["accounts"][0]
+        self.assertIs(saved["last_beat_ok"], False)
+
+        # summary 冷却期展示：生效中给文案，过期自动清空
+        st_path = self.wb_state / "doubao_beat_state.json"
+        st_path.write_text(json.dumps({"backoff_until": tr.time.time() + 3600}), encoding="utf-8")
+        s1 = tr.summary()
+        self.assertIsNotNone(s1["beat_cooldown_until"])
+        self.assertTrue(s1["beat_cooldown_text"])
+        st_path.write_text(json.dumps({"backoff_until": tr.time.time() - 10}), encoding="utf-8")
+        s2 = tr.summary()
+        self.assertIsNone(s2["beat_cooldown_until"])
+
+    def test_settings_concurrent_writes_keep_valid_json(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        payloads = [
+            {"wb_renew_days": 7},
+            {"db_beat_interval_hours": 72},
+            {"db_beat_enabled": False},
+            {"db_beat_interval_hours": 144},
+            {"db_beat_enabled": True},
+        ]
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            futs = [ex.submit(tr.save_settings, payloads[i % len(payloads)]) for i in range(40)]
+            for f in futs:
+                f.result(timeout=10)  # 死锁会超时抛错
+        final = tr.load_settings()
+        self.assertIn(final["db_beat_interval_hours"], (72, 144))
+        self.assertIsInstance(final["db_beat_enabled"], bool)
+        raw = json.loads(tr.settings_path().read_text(encoding="utf-8"))
+        self.assertIn("wb_renew_days", raw)
+
     def test_scheduler_beat_slots_and_independence(self):
         # 本地到期检查固定每 4h 一次 :23（与业务间隔设置解耦，0 外网本地检查）
         bt = scheduler.beat_times()

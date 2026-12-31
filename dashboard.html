@@ -1428,8 +1428,9 @@
                     <div><span>Cookie 状态</span><span :style="{ color: dbCurrentRow.last_state === 'auth_expired' ? 'var(--el-color-danger)' : 'var(--el-color-success)', fontWeight: 500 }">{{ dbCurrentRow.last_state === 'auth_expired' ? '已失效，需重登（已暂停心跳）' : '正常有效' }}</span></div>
                     <div><span>最近验证时间</span><span class="mono">{{ fmtDbTimeShort(dbCurrentRow.last_verified_at) }}</span></div>
                     <div><span>Cookie 更新时间</span><span class="mono">{{ fmtDbTimeShort(dbCurrentRow.cookie_updated_at) }}</span></div>
-                    <div><span>心跳保活状态</span><span :style="{ color: dbCurrentRow.last_beat_at ? (dbCurrentRow.last_beat_ok ? 'var(--el-color-success)' : 'var(--el-color-warning)') : 'var(--app-muted)' }">{{ !dbCurrentRow.last_beat_at ? '尚未执行过心跳' : (dbCurrentRow.last_beat_ok ? ('正常 · 最近成功 ' + fmtDbTimeShort(dbCurrentRow.last_beat_ok_at || dbCurrentRow.last_beat_at)) : ('上次未通过：' + (dbCurrentRow.last_beat_msg || '已自动退避'))) }}</span></div>
-                    <div><span>自动保活方式</span><span>官方会话心跳（默认每 6 天自动一次；间隔内不重复打）</span></div>
+                    <div><span>心跳保活状态</span><span :style="{ color: dbBeatStatusColor }">{{ dbBeatStatusText }}</span></div>
+                    <div><span>自动保活方式</span><span>{{ (renewData && renewData.settings && renewData.settings.db_beat_enabled === false) ? '自动心跳已暂停' : '官方会话心跳已开启' }} · 当前间隔 {{ dbBeatIntervalLabel }}</span></div>
+                    <div><span>下次最早自动心跳</span><span class="mono">{{ dbNextBeatText }}</span></div>
                   </div>
                   <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
                     <el-button size="small" type="primary" plain :loading="dbBeatRunning" @click="runDoubaoHeartbeat">立即心跳保活</el-button>
@@ -1500,6 +1501,9 @@
               </div>
               <el-button size="small" type="primary" plain :loading="dbBeatRunning" @click="runDoubaoHeartbeat">立即心跳保活</el-button>
               <el-button size="small" link type="primary" @click="go('records', 'renew')">查看续期流水</el-button>
+            </div>
+            <div v-if="renewData && renewData.beat_cooldown_text" style="font-size:12px;color:var(--el-color-warning);margin-top:10px;font-weight:500">
+              当前处于限流保护冷却期（至 {{ renewData.beat_cooldown_text }}），冷却期内自动与手动心跳均暂停发送，防止触发上游风控。
             </div>
             <div style="font-size:12px;color:var(--app-sub);margin-top:10px">
               为什么低频就够：豆包会话期实测约 2–4 周（14–30 天），默认 6 天一次（一个月约 5 次）对 2 周有 2 倍多冗余、对 30 天有 5 倍冗余。调度每 4 小时只做一次本地「到没到点」检查（不发任何网络请求），按每号上次成功时间往后推，实际间隔在 6 天 0 分到 6 天 4 小时间自然浮动。
@@ -2502,6 +2506,45 @@
         if (this.route.name !== "doubao_account") return null;
         if (this.dbDetail && this.dbDetail.row && this.dbDetail.row.name === this.route.dbName) return this.dbDetail.row;
         return (this.dbAccounts || []).find((r) => r.name === this.route.dbName) || null;
+      },
+      dbBeatCooldownText() {
+        return (this.renewData && this.renewData.beat_cooldown_text) ? String(this.renewData.beat_cooldown_text) : "";
+      },
+      dbBeatIntervalHours() {
+        const s = this.renewData && this.renewData.settings;
+        const v = s ? Number(s.db_beat_interval_hours) : 144;
+        return (isFinite(v) && v >= 2 && v <= 168) ? v : 144;
+      },
+      dbBeatIntervalLabel() {
+        const h = this.dbBeatIntervalHours;
+        return (h % 24 === 0) ? ((h / 24) + " 天") : (h + " 小时");
+      },
+      dbBeatStatusText() {
+        if (this.dbBeatCooldownText) return "限流保护冷却中（至 " + this.dbBeatCooldownText + "，暂停发送）";
+        const r = this.dbCurrentRow;
+        if (!r) return "—";
+        if (!r.last_beat_at) return "尚未执行过心跳";
+        if (r.last_beat_ok) return "正常 · 最近成功 " + this.fmtDbTimeShort(r.last_beat_ok_at || r.last_beat_at);
+        return "上次未通过：" + (r.last_beat_msg || "已自动退避");
+      },
+      dbBeatStatusColor() {
+        if (this.dbBeatCooldownText) return "var(--el-color-warning)";
+        const r = this.dbCurrentRow;
+        if (!r || !r.last_beat_at) return "var(--app-muted)";
+        return r.last_beat_ok ? "var(--el-color-success)" : "var(--el-color-warning)";
+      },
+      dbNextBeatText() {
+        if (this.dbBeatCooldownText) return "冷却结束后顺延";
+        const r = this.dbCurrentRow;
+        if (!r) return "—";
+        if (r.last_state === "auth_expired") return "需重新登录后恢复";
+        const iso = r.last_beat_ok_at || (r.last_beat_ok ? r.last_beat_at : "");
+        if (!iso) return "下个本地检查点到期即执行";
+        const t = Date.parse(iso);
+        if (isNaN(t)) return "—";
+        const d = new Date(t + this.dbBeatIntervalHours * 3600e3);
+        const p2 = (n) => String(n).padStart(2, "0");
+        return p2(d.getMonth() + 1) + "-" + p2(d.getDate()) + " " + p2(d.getHours()) + ":" + p2(d.getMinutes()) + " 左右（含随机浮动）";
       },
       dbPanel() {
         // 严格防串号：只有详情数据属于当前正在查看的账号时才返回其 panel，绝不显示上一个号缓存的积分
@@ -3877,6 +3920,8 @@
       },
       async loadDbDetail(name, refresh, withLoading) {
         if (!name) return;
+        // 非阻塞刷新续期设置/冷却状态（纯本地接口、0 外网），保证详情卡间隔文案与「下次心跳」时间实时准确
+        this.loadRenewal();
         const seq = ++this.dbDetailSeq;
         if (withLoading) this.dbDetailLiveLoading = true;
         // 切到另一个账号时立即清空旧号详情与旧回执，绝不出现「标题是 B、积分是 A」
@@ -3993,12 +4038,17 @@
           }, 120000);
           const data = await resp.json();
           const text = data.message || (data.ok ? "心跳保活完成" : "心跳未全部通过");
-          if (data.ok) this.$message.success(text);
-          else this.$message.warning(text);
+          // 严格区分三种结果：真发出且成功=绿；发出但失败/限流冷却=橙；被护栏跳过/忙碌/开关关闭=蓝提示（绝不假报成功）
+          let toastType = "info";
+          if (data.cooldown || (data.executed && !data.ok)) toastType = "warning";
+          else if (data.executed && data.ok) toastType = "success";
+          if (this.$message && typeof this.$message[toastType] === "function") this.$message[toastType](text);
           this.renewLastResult = text;
           if (this.route.name === "doubao_account" && this.route.dbName) {
+            const rKind = (data.executed && data.ok) ? "ok" : ((data.cooldown || (data.executed && !data.ok)) ? "warn" : "muted");
+            const rBadge = data.executed ? "心跳保活" : "心跳未发送";
             this.dbReceipt = {
-              kind: data.ok ? "ok" : "warn", badge: "心跳保活",
+              kind: rKind, badge: rBadge,
               text: text, lines: [],
               time: new Date().toLocaleTimeString("zh-CN", { hour12: false }), duration: ""
             };
