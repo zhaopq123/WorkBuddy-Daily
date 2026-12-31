@@ -692,78 +692,114 @@ def query_quota_balance(cookie: str, seed: str, timeout: float = TIMEOUT_DEFAULT
 
 
 def query_reward_panel(cookie: str, seed: str, timeout: float = TIMEOUT_DEFAULT) -> dict:
-    """只读：一次查齐豆包签到状态、今日奖励、可用赠送额度、逐笔过期时间与里程碑进度（绝不写）。"""
-    _, body = _http_post(DETAIL_PATH, cookie, {"campaign_group_code": CAMPAIGN_GROUP}, seed, timeout)
-    code = _as_int(body.get("code"), -1)
-    msg = str(body.get("msg") or body.get("message") or "")
-    if code == CODE_LOGIN_INVALID:
-        return {"ok": False, "detail_state": "auth_expired", "msg": msg or "登录失效", "code": code}
-    if code != CODE_OK:
-        return {"ok": False, "detail_state": "detail_error", "msg": f"面板异常 code {code} {msg}", "code": code}
+    """只读：一次查齐豆包签到状态、今日奖励、可用赠送额度、逐笔过期时间与里程碑进度（绝不写）。
 
-    data = body.get("data") if isinstance(body.get("data"), dict) else {}
-    tasks = data.get("tasks") if isinstance(data.get("tasks"), list) else []
-    task = next((t for t in tasks if isinstance(t, dict) and t.get("task_kind") == "daily_signin"), None)
-    if task is None:
-        return {"ok": False, "detail_state": "no_task", "msg": "该账号无每日签到任务"}
+    面板查询包含 detail -> quota detail -> quota summary 三次上游请求；上游可能在任一响应里滚动续期
+    Cookie/过期时间。必须把最新 Cookie 传给后续请求，并在结束时把累计到的最新值写回线程本地，
+    供 bridge 层 pop_refreshed_cookie()/pop_refreshed_cookie_exp() 取走持久化（不能只保留最后一次的返回）。
+    """
+    orig_cookie = str(cookie or "")
+    cur_cookie = orig_cookie
+    exp_box = [None]
 
-    dc = task.get("daily_checkin") if isinstance(task.get("daily_checkin"), dict) else {}
-    rw_obj = dc.get("reward") if isinstance(dc.get("reward"), dict) else {}
-    prog = data.get("progress") if isinstance(data.get("progress"), dict) else {}
-    checked = dc.get("checked_in_today") is True
+    def _sync_refresh():
+        nonlocal cur_cookie
+        try:
+            nck = pop_refreshed_cookie()
+        except Exception:
+            nck = ""
+        if nck:
+            cur_cookie = nck
+        try:
+            nexp = pop_refreshed_cookie_exp()
+        except Exception:
+            nexp = None
+        if nexp:
+            exp_box[0] = nexp
 
-    milestones = []
-    ms_raw = data.get("milestones") if isinstance(data.get("milestones"), list) else []
-    for m in ms_raw:
-        if not isinstance(m, dict):
-            continue
-        rs = m.get("reward_summaries") if isinstance(m.get("reward_summaries"), list) else []
-        rw = 0
-        for item in rs:
-            if isinstance(item, dict) and item.get("reward_amount"):
-                rw = _as_int(item.get("reward_amount"))
-                break
-        milestones.append({
-            "title": str(m.get("title") or ""),
-            "subtitle": str(m.get("subtitle") or ""),
-            "threshold": _as_int(m.get("milestone_threshold")),
-            "reward_amount": rw,
-            "task_status": _as_int(m.get("task_status")),
-        })
-    milestones.sort(key=lambda x: x["threshold"])
-
-    out = {
-        "ok": True,
-        "detail_state": "already" if checked else "ready",
-        "checked_in_today": checked,
-        "continuous_days": _as_int(dc.get("continuous_days")),
-        "total_days": _as_int(dc.get("total_days")),
-        "today_reward": _as_int(rw_obj.get("reward_amount")),
-        "progress_total": _as_int(prog.get("total_amount")),
-        "milestones": milestones,
-        "msg": "",
-    }
+    def _publish_refresh():
+        if cur_cookie and cur_cookie != orig_cookie:
+            _record_refreshed_cookie(cur_cookie)
+        if exp_box[0]:
+            _record_refreshed_cookie_exp(exp_box[0])
 
     try:
-        _, qb = _http_post(QUOTA_DETAIL_PATH, cookie, {"product_line": "membership"}, seed, timeout)
-        qdata = qb.get("data") if isinstance(qb.get("data"), dict) else {}
-        buckets, avail_total = _parse_quota_buckets(qdata)
-        out["buckets"] = buckets
-        out["available_total"] = avail_total
-        out["earliest_expiry_text"] = _summarize_buckets(buckets)
-    except ApiError as exc:
-        out["buckets"] = []
-        out["available_total"] = None
-        out["earliest_expiry_text"] = ""
-        out["quota_error"] = str(exc)[:120]
+        _, body = _http_post(DETAIL_PATH, cur_cookie, {"campaign_group_code": CAMPAIGN_GROUP}, seed, timeout)
+        _sync_refresh()
+        code = _as_int(body.get("code"), -1)
+        msg = str(body.get("msg") or body.get("message") or "")
+        if code == CODE_LOGIN_INVALID:
+            return {"ok": False, "detail_state": "auth_expired", "msg": msg or "登录失效", "code": code}
+        if code != CODE_OK:
+            return {"ok": False, "detail_state": "detail_error", "msg": f"面板异常 code {code} {msg}", "code": code}
 
-    try:
-        _, qs = _http_post(QUOTA_SUMMARY_PATH, cookie, {"product_line": "membership"}, seed, timeout)
-        sub = ((qs.get("data") or {}).get("current_subscription") or {}).get("display") or {}
-        out["plan_name"] = str(sub.get("short_name") or sub.get("product_name") or "")
-    except ApiError:
-        out["plan_name"] = ""
-    return out
+        data = body.get("data") if isinstance(body.get("data"), dict) else {}
+        tasks = data.get("tasks") if isinstance(data.get("tasks"), list) else []
+        task = next((t for t in tasks if isinstance(t, dict) and t.get("task_kind") == "daily_signin"), None)
+        if task is None:
+            return {"ok": False, "detail_state": "no_task", "msg": "该账号无每日签到任务"}
+
+        dc = task.get("daily_checkin") if isinstance(task.get("daily_checkin"), dict) else {}
+        rw_obj = dc.get("reward") if isinstance(dc.get("reward"), dict) else {}
+        prog = data.get("progress") if isinstance(data.get("progress"), dict) else {}
+        checked = dc.get("checked_in_today") is True
+
+        milestones = []
+        ms_raw = data.get("milestones") if isinstance(data.get("milestones"), list) else []
+        for m in ms_raw:
+            if not isinstance(m, dict):
+                continue
+            rs = m.get("reward_summaries") if isinstance(m.get("reward_summaries"), list) else []
+            rw = 0
+            for item in rs:
+                if isinstance(item, dict) and item.get("reward_amount"):
+                    rw = _as_int(item.get("reward_amount"))
+                    break
+            milestones.append({
+                "title": str(m.get("title") or ""),
+                "subtitle": str(m.get("subtitle") or ""),
+                "threshold": _as_int(m.get("milestone_threshold")),
+                "reward_amount": rw,
+                "task_status": _as_int(m.get("task_status")),
+            })
+        milestones.sort(key=lambda x: x["threshold"])
+
+        out = {
+            "ok": True,
+            "detail_state": "already" if checked else "ready",
+            "checked_in_today": checked,
+            "continuous_days": _as_int(dc.get("continuous_days")),
+            "total_days": _as_int(dc.get("total_days")),
+            "today_reward": _as_int(rw_obj.get("reward_amount")),
+            "progress_total": _as_int(prog.get("total_amount")),
+            "milestones": milestones,
+            "msg": "",
+        }
+
+        try:
+            _, qb = _http_post(QUOTA_DETAIL_PATH, cur_cookie, {"product_line": "membership"}, seed, timeout)
+            _sync_refresh()
+            qdata = qb.get("data") if isinstance(qb.get("data"), dict) else {}
+            buckets, avail_total = _parse_quota_buckets(qdata)
+            out["buckets"] = buckets
+            out["available_total"] = avail_total
+            out["earliest_expiry_text"] = _summarize_buckets(buckets)
+        except ApiError as exc:
+            out["buckets"] = []
+            out["available_total"] = None
+            out["earliest_expiry_text"] = ""
+            out["quota_error"] = str(exc)[:120]
+
+        try:
+            _, qs = _http_post(QUOTA_SUMMARY_PATH, cur_cookie, {"product_line": "membership"}, seed, timeout)
+            _sync_refresh()
+            sub = ((qs.get("data") or {}).get("current_subscription") or {}).get("display") or {}
+            out["plan_name"] = str(sub.get("short_name") or sub.get("product_name") or "")
+        except ApiError:
+            out["plan_name"] = ""
+        return out
+    finally:
+        _publish_refresh()
 
 
 def _find_landing_card_ids(data) -> tuple[str, str]:
@@ -971,7 +1007,11 @@ def _ensure_sign_worker(settings: dict | None = None) -> dict:
                 raise _WorkerUnavailable("proot rootfs tmp missing")
             token = secrets.token_hex(24)
             tag = secrets.token_hex(6)
-            idle_ms = int(float(settings.get("browser_sign_worker_idle_seconds") or 600) * 1000)
+            try:
+                idle_sec = float(settings.get("browser_sign_worker_idle_seconds") or 600)
+            except (TypeError, ValueError):
+                idle_sec = 600.0
+            idle_ms = int(idle_sec * 1000)
             idle_ms = max(60000, min(3600000, idle_ms))
 
             fd_t, tok_host = tempfile.mkstemp(prefix=".dbsign-wtok-", suffix=".json", dir=rootfs_tmp)
@@ -1154,7 +1194,7 @@ def post_checkin(cookie: str, seed: str, timeout: float = TIMEOUT_DEFAULT, setti
         return result
     if not dispatched:
         return {"state": "read_failed", "code": -1, "msg": "浏览器签到在发出写请求前中止，未向豆包发送签到请求"}
-    return {"state": "write_unknown", "code": -1, "msg": "浏览器签到发出写请求后超时或进程异常，结果未知，今日不再重试"}
+    return {"state": "write_unknown", "code": -1, "msg": "浏览器签到发出写请求后超时或进程异常，结果未知，下个排程时点再核实"}
 
 
 # --------------------------------------------------------------------------
@@ -1247,9 +1287,6 @@ def read_events(days: int = 30, name: str | None = None, limit: int = 80) -> lis
     out.sort(key=lambda r: str(r.get("ts") or ""), reverse=True)
     # 兼容：上线前账本 history 里已有、但流水文件里尚未记录的早期签到记录（如今天的 12:19 首次记录）
     try:
-        legacy_cutoff = set()
-        for r in out:
-            legacy_cutoff.add((str(r.get("ts") or "")[:19], str(r.get("name") or ""), str(r.get("result") or "")))
         ledger_extra = []
         seen_keys = set()
         for r in out:

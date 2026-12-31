@@ -3,10 +3,11 @@
 """豆包多账号签到与登录桥（供 WorkBuddy 看板 :8091 调用）。
 
 设计原则：
-1. 不修改豆包子系统（Doubao-Checkin）代码，直接复用它的 config.json、每日账本
-   （data/ledger/<date>.json）以及 `doubao_checkin.py run` CLI 子进程做签到。
-   每日账本保证「写请求每个账号每天最多一次，写失败当天不重试」。
-2. 定时签到继续由豆包自己的 `doubaosched`（runit）承担，本桥不新增任何定时排程，避免双跑。
+1. 复用内置 `doubao_core.py`（测试隔离时加载 DOUBAO_CHECKIN_HOME 下的 doubao_checkin.py）的
+   config.json、每日账本（data/ledger/<date>.json）、签到明细流水（data/events/*.jsonl），
+   通过 `run` CLI 子进程执行签到；每日账本记录状态用于展示与「已签/已处理」终态跳过，
+   具体写安全由 doubao_core 的只读复查 + 单写上限 + 出口双签名硬闸保证。
+2. 定时签到由统一调度器 scheduler.py 触发 `--run-scheduled`，本桥不自行定时，避免双跑。
 3. 懒加载豆包核心库：未安装豆包子系统或路径不可用时优雅降级（available=False），
    不影响 WorkBuddy 主看板运行，也不影响 GitHub CI 无豆包环境跑测试。
 4. 安全：
@@ -817,6 +818,7 @@ def build_overview() -> dict:
                 "added_at": a.get("added_at") or "",
                 "cookie_updated_at": a.get("cookie_updated_at") or a.get("updated_at") or a.get("added_at") or "",
                 "last_verified_at": a.get("last_verified_at") or "",
+                "last_state": str(a.get("last_state") or ""),
                 "last_beat_at": a.get("last_beat_at") or "",
                 "last_beat_ok": a.get("last_beat_ok"),
                 "last_beat_ok_at": a.get("last_beat_ok_at") or "",
@@ -852,8 +854,11 @@ def build_overview() -> dict:
                     )[:200],
                 })
         # 近 30 天日历与趋势聚合（纯本地账本，按当前账号备注名对齐）
+        # items/totals 覆盖全部账号（含已停用，保证停用账号详情页的历史日历/趋势不丢）；done/total 统计仍只算启用账号
         today_dt = beijing_now().date()
-        acct_names = [r["name"] for r in rows if r["enabled"]]
+        all_names = [r["name"] for r in rows]
+        enabled_names = [r["name"] for r in rows if r["enabled"]]
+        enabled_set = set(enabled_names)
         cal = []
         for offset in range(29, -1, -1):
             d_obj = today_dt - timedelta(days=offset)
@@ -862,23 +867,23 @@ def build_overview() -> dict:
             accs = led.get("accounts") or {}
             items = {}
             done_c = 0
-            for nm in acct_names:
+            for nm in all_names:
                 ent = accs.get(nm) or {}
                 st_v = str(ent.get("status") or "")
                 items[nm] = st_v or "none"
-                if st_v in OK_STATES:
+                if nm in enabled_set and st_v in OK_STATES:
                     done_c += 1
             cal.append({
                 "date": d_key,
                 "done": done_c,
-                "total": len(acct_names),
+                "total": len(enabled_names),
                 "items": items,
             })
         trend = []
         for row_c in cal[-14:]:
             totals = {}
             led = _cached_ledger(row_c["date"])
-            for nm in acct_names:
+            for nm in all_names:
                 ent = (led.get("accounts") or {}).get(nm) or {}
                 if ent.get("total_amount") is not None:
                     totals[nm] = ent.get("total_amount")
@@ -1354,6 +1359,10 @@ def sms_send(body: dict) -> tuple[int, dict]:
     try:
         # 发码与后续验码统一在同一个常驻浏览器会话内完成（同域 CookieJar + 设备指纹 + bdms 签名），单次请求绝不自动重试
         br = _worker_sms_send(mobile, build_send_code_data(mobile, sms_type_int))
+        if not isinstance(br, dict):
+            return 200, {"ok": False, "error": "发送验证码请求返回异常，未重试；请稍后重试或改用 Cookie 导入", "use_qr_hint": True}
+        if br.get("error") and not br.get("data"):
+            return 200, {"ok": False, "error": "发送验证码失败：" + sanitize(str(br.get("error")))[:120] + "（未重试，请稍候再试或改用 Cookie 导入）", "use_qr_hint": True}
         data = br.get("data") if isinstance(br.get("data"), dict) else {}
         raw_text = json.dumps(data, ensure_ascii=False)
         d = data.get("data") if isinstance(data.get("data"), dict) else {}
@@ -1609,6 +1618,8 @@ def sms_verify(body: dict) -> tuple[int, dict]:
     try:
         mobile = sess["mobile"]
         br = _worker_sms_login(build_sms_login_data(mobile, code))
+        if not isinstance(br, dict):
+            return 200, {"ok": False, "status": "failed", "error": "登录验证请求返回异常，请稍后重试或改用 Cookie 导入"}
         data = br.get("data") if isinstance(br.get("data"), dict) else {}
         raw_text = json.dumps(data, ensure_ascii=False)
         cookie = str(br.get("cookie_header") or "")
@@ -1780,6 +1791,13 @@ def live_check(body: dict) -> tuple[int, dict]:
             if hasattr(dc, "query_quota_balance"):
                 try:
                     qb = dc.query_quota_balance(new_ck or a.get("cookie", ""), dc.seed_for(a), 8)
+                    if hasattr(dc, "pop_refreshed_cookie"):
+                        try:
+                            ck2 = dc.pop_refreshed_cookie() or ""
+                            if ck2:
+                                new_ck = ck2
+                        except Exception:
+                            pass
                 except Exception:
                     qb = None
         else:
@@ -1910,14 +1928,17 @@ def delete_account(body: dict) -> tuple[int, dict]:
         return 400, {"ok": False, "error": "缺少账号名"}
     if _RUN_LOCK.locked():
         return 409, {"ok": False, "error": "豆包签到任务正在执行，请稍后再删除"}
-    with _config_file_lock(Path(dc.home_dir())):
-        cfg = dc.load_config()
-        accounts = cfg.get("accounts") or []
-        kept = [a for a in accounts if a.get("name") != name]
-        if len(kept) == len(accounts):
-            return 404, {"ok": False, "error": f"找不到豆包账号「{name}」"}
-        cfg["accounts"] = kept
-        dc.save_config(cfg)
+    with _run_file_lock(dc.home_dir()) as _lock_ok:
+        if not _lock_ok:
+            return 409, {"ok": False, "error": "豆包签到任务正在执行（跨进程锁占用），请稍后再删除"}
+        with _config_file_lock(Path(dc.home_dir())):
+            cfg = dc.load_config()
+            accounts = cfg.get("accounts") or []
+            kept = [a for a in accounts if a.get("name") != name]
+            if len(kept) == len(accounts):
+                return 404, {"ok": False, "error": f"找不到豆包账号「{name}」"}
+            cfg["accounts"] = kept
+            dc.save_config(cfg)
     return 200, {"ok": True, "removed": name, "remaining": len(kept), "message": f"已删除豆包账号「{name}」，历史账本保留"}
 
 
@@ -1935,57 +1956,102 @@ def rename_account(body: dict) -> tuple[int, dict]:
         return 400, {"ok": False, "error": "备注名不能以「-」开头"}
     if _RUN_LOCK.locked():
         return 409, {"ok": False, "error": "豆包签到任务正在执行，请稍后再改名"}
-    with _config_file_lock(Path(dc.home_dir())):
-        cfg = dc.load_config()
-        accounts = cfg.get("accounts") or []
-        target = next((a for a in accounts if a.get("name") == old_name), None)
-        if not target:
-            return 404, {"ok": False, "error": f"找不到豆包账号「{old_name}」"}
-        if new_name != old_name and any(a.get("name") == new_name for a in accounts):
-            return 400, {"ok": False, "error": f"备注名「{new_name}」已被其他账号使用"}
-        target["name"] = new_name
-        dc.save_config(cfg)
-    if new_name != old_name and hasattr(dc, "data_dir"):
-        ldir = Path(dc.data_dir()) / "ledger"
-        if ldir.is_dir():
-            for f in ldir.glob("*.json"):
-                try:
-                    led = json.loads(f.read_text(encoding="utf-8"))
-                    accs = led.get("accounts") if isinstance(led.get("accounts"), dict) else None
-                    if accs is not None and old_name in accs:
-                        old_ent = accs.pop(old_name)
-                        cur_ent = accs.get(new_name)
-                        if isinstance(cur_ent, dict) and isinstance(old_ent, dict):
-                            # 目标名在账本里已有历史记录（例如曾用过的名字）：按较新一份为主，合并两边 history 去重，绝不静默丢数据
-                            old_last = str(old_ent.get("last_at") or "")
-                            cur_last = str(cur_ent.get("last_at") or "")
-                            base, other = (old_ent, cur_ent) if old_last > cur_last else (cur_ent, old_ent)
-                            merged = dict(base)
-                            hist, seen_h = [], set()
-                            for h in list(old_ent.get("history") or []) + list(cur_ent.get("history") or []):
-                                if not isinstance(h, dict):
-                                    continue
-                                hk = (str(h.get("at") or ""), str(h.get("state") or ""))
-                                if hk in seen_h:
-                                    continue
-                                seen_h.add(hk)
-                                hist.append(h)
-                            hist.sort(key=lambda h: str(h.get("at") or ""))
-                            if hist:
-                                merged["history"] = hist[-20:]
+    with _run_file_lock(dc.home_dir()) as _lock_ok:
+        if not _lock_ok:
+            return 409, {"ok": False, "error": "豆包签到任务正在执行（跨进程锁占用），请稍后再改名"}
+        with _config_file_lock(Path(dc.home_dir())):
+            cfg = dc.load_config()
+            accounts = cfg.get("accounts") or []
+            target = next((a for a in accounts if a.get("name") == old_name), None)
+            if not target:
+                return 404, {"ok": False, "error": f"找不到豆包账号「{old_name}」"}
+            if new_name != old_name and any(a.get("name") == new_name for a in accounts):
+                return 400, {"ok": False, "error": f"备注名「{new_name}」已被其他账号使用"}
+            target["name"] = new_name
+            dc.save_config(cfg)
+        if new_name != old_name and hasattr(dc, "data_dir"):
+            data_root = Path(dc.data_dir())
+            ldir = data_root / "ledger"
+            if ldir.is_dir():
+                for f in ldir.glob("*.json"):
+                    try:
+                        led = json.loads(f.read_text(encoding="utf-8"))
+                        accs = led.get("accounts") if isinstance(led.get("accounts"), dict) else None
+                        if accs is not None and old_name in accs:
+                            old_ent = accs.pop(old_name)
+                            cur_ent = accs.get(new_name)
+                            if isinstance(cur_ent, dict) and isinstance(old_ent, dict):
+                                # 目标名在账本里已有历史记录（例如曾用过的名字）：按较新一份为主，合并两边 history 去重，绝不静默丢数据
+                                old_last = str(old_ent.get("last_at") or "")
+                                cur_last = str(cur_ent.get("last_at") or "")
+                                base, other = (old_ent, cur_ent) if old_last > cur_last else (cur_ent, old_ent)
+                                merged = dict(base)
+                                hist, seen_h = [], set()
+                                for h in list(old_ent.get("history") or []) + list(cur_ent.get("history") or []):
+                                    if not isinstance(h, dict):
+                                        continue
+                                    hk = (str(h.get("at") or ""), str(h.get("state") or ""))
+                                    if hk in seen_h:
+                                        continue
+                                    seen_h.add(hk)
+                                    hist.append(h)
+                                hist.sort(key=lambda h: str(h.get("at") or ""))
+                                if hist:
+                                    merged["history"] = hist[-20:]
+                                try:
+                                    merged["attempts"] = max(int(old_ent.get("attempts") or 0), int(cur_ent.get("attempts") or 0))
+                                except (TypeError, ValueError):
+                                    pass
+                                accs[new_name] = merged
+                            else:
+                                accs[new_name] = old_ent
+                            tmp_f = f.with_name(f".{f.name}.{secrets.token_hex(4)}.tmp")
                             try:
-                                merged["attempts"] = max(int(old_ent.get("attempts") or 0), int(cur_ent.get("attempts") or 0))
-                            except (TypeError, ValueError):
-                                pass
-                            accs[new_name] = merged
+                                tmp_f.write_text(json.dumps(led, ensure_ascii=False, indent=2), encoding="utf-8")
+                                os.chmod(str(tmp_f), 0o600)
+                                os.replace(str(tmp_f), str(f))
+                            except OSError:
+                                try:
+                                    tmp_f.unlink()
+                                except OSError:
+                                    pass
+                    except (OSError, ValueError):
+                        continue
+            # 同步迁移签到明细流水（events/*.jsonl）里的账号名，避免改名后历史签到明细丢失只剩账本兼容记录
+            edir = data_root / "events"
+            if edir.is_dir():
+                for ef in edir.glob("*.jsonl"):
+                    try:
+                        src_lines = ef.read_text(encoding="utf-8", errors="replace").splitlines()
+                    except OSError:
+                        continue
+                    changed = False
+                    out_lines = []
+                    for ln in src_lines:
+                        if not ln.strip():
+                            continue
+                        try:
+                            row = json.loads(ln)
+                        except ValueError:
+                            out_lines.append(ln)
+                            continue
+                        if isinstance(row, dict) and row.get("name") == old_name:
+                            row["name"] = new_name
+                            changed = True
+                            out_lines.append(json.dumps(row, ensure_ascii=False))
                         else:
-                            accs[new_name] = old_ent
-                        tmp_f = f.with_name(f".{f.name}.{secrets.token_hex(4)}.tmp")
-                        tmp_f.write_text(json.dumps(led, ensure_ascii=False, indent=2), encoding="utf-8")
-                        os.chmod(str(tmp_f), 0o600)
-                        os.replace(str(tmp_f), str(f))
-                except (OSError, ValueError):
-                    continue
+                            out_lines.append(ln)
+                    if changed:
+                        tmp_e = ef.with_name(f".{ef.name}.{secrets.token_hex(4)}.tmp")
+                        try:
+                            tmp_e.write_text("\n".join(out_lines) + ("\n" if out_lines else ""), encoding="utf-8")
+                            os.chmod(str(tmp_e), 0o600)
+                            os.replace(str(tmp_e), str(ef))
+                        except OSError:
+                            try:
+                                tmp_e.unlink()
+                            except OSError:
+                                pass
     return 200, {"ok": True, "old_name": old_name, "name": new_name, "message": f"备注已改为「{new_name}」"}
 
 
@@ -1999,14 +2065,17 @@ def toggle_account(body: dict) -> tuple[int, dict]:
     enabled = bool(body.get("enabled"))
     if not name:
         return 400, {"ok": False, "error": "缺少账号名"}
-    with _config_file_lock(Path(dc.home_dir())):
-        cfg = dc.load_config()
-        accounts = cfg.get("accounts") or []
-        target = next((a for a in accounts if a.get("name") == name), None)
-        if not target:
-            return 404, {"ok": False, "error": f"找不到豆包账号「{name}」"}
-        target["enabled"] = enabled
-        dc.save_config(cfg)
+    with _run_file_lock(dc.home_dir()) as _lock_ok:
+        if not _lock_ok:
+            return 409, {"ok": False, "error": "豆包签到任务正在执行（跨进程锁占用），请稍后再切换"}
+        with _config_file_lock(Path(dc.home_dir())):
+            cfg = dc.load_config()
+            accounts = cfg.get("accounts") or []
+            target = next((a for a in accounts if a.get("name") == name), None)
+            if not target:
+                return 404, {"ok": False, "error": f"找不到豆包账号「{name}」"}
+            target["enabled"] = enabled
+            dc.save_config(cfg)
     return 200, {"ok": True, "name": name, "enabled": enabled,
                  "message": f"已{'启用' if enabled else '停用'}账号「{name}」"}
 
@@ -2183,15 +2252,31 @@ def account_detail(body: dict) -> tuple[int, dict]:
                         })
                 else:
                     panel_error = panel.get("msg") or "查询未返回签到面板数据"
-                    # 面板明确返回登录失效时，把账号 last_state 标为 auth_expired，让总览/侧栏立即标红并可提示重登
-                    if panel.get("detail_state") == "auth_expired":
+                    # 面板明确返回登录失效时，把账号 last_state 标为 auth_expired，让总览/侧栏立即标红并可提示重登；
+                    # 即使本次面板非 ok，上游响应里若已轮换 Cookie/过期时间也必须落盘，不能白白丢弃
+                    if panel.get("detail_state") == "auth_expired" or new_ck or exp_ms:
                         ts_now = beijing_now().isoformat(timespec="seconds")
                         with _config_file_lock(Path(dc.home_dir())):
                             latest = dc.load_config()
                             for a_it in latest.get("accounts") or []:
                                 if str(a_it.get("name")) == name:
-                                    a_it["last_state"] = "auth_expired"
+                                    if panel.get("detail_state") == "auth_expired":
+                                        a_it["last_state"] = "auth_expired"
                                     a_it["last_verified_at"] = ts_now
+                                    if new_ck and a_it.get("cookie") != new_ck:
+                                        a_it["cookie"] = new_ck
+                                        a_it["cookie_updated_at"] = ts_now
+                                        a_it["cookie_refresh_reason"] = "上游滑动续期自动捕获"
+                                        try:
+                                            import token_renewal as _tr
+                                            _tr.append_renewal_log({"platform": "doubao", "account": name, "kind": "cookie_slide", "ok": True, "msg": "捕获上游滑动续期 Cookie 并自动保存"})
+                                        except Exception:
+                                            pass
+                                    if exp_ms:
+                                        try:
+                                            a_it["cookie_expires_at"] = int(exp_ms)
+                                        except (TypeError, ValueError):
+                                            pass
                             dc.save_config(latest)
             except Exception as exc:
                 panel_error = sanitize(str(exc))[:120]

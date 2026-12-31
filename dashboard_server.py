@@ -390,8 +390,10 @@ def save_account_tokens(phone, at, rt):
         store[key] = entry
         _atomic_write(STORE_FILE, json.dumps(store, ensure_ascii=False, indent=1), 0o600)
         tokens = []
-        for entry in store.values():
-            tok = str((entry or {}).get("access_token") or "").strip()
+        for ent in store.values():
+            if not isinstance(ent, dict):
+                continue
+            tok = str(ent.get("access_token") or "").strip()
             if tok and tok not in tokens:
                 tokens.append(tok)
         if tokens:
@@ -907,8 +909,10 @@ def delete_account(idx, expected_name=None):
         del store[removed]
         _atomic_write(STORE_FILE, json.dumps(store, ensure_ascii=False, indent=1), 0o600)
         tokens = []
-        for entry in store.values():
-            tok = str((entry or {}).get("access_token") or "").strip()
+        for ent in store.values():
+            if not isinstance(ent, dict):
+                continue
+            tok = str(ent.get("access_token") or "").strip()
             if tok and tok not in tokens:
                 tokens.append(tok)
         _atomic_write(AT_FILE, "@".join(tokens), 0o600)
@@ -1061,7 +1065,8 @@ def scheduler_status():
     limits = {}
     try:
         import scheduler as wb_scheduler
-        schedule = wb_scheduler.upcoming_runs(datetime.now(TZ).replace(tzinfo=None), limit=6)
+        # 8 条可覆盖全部 6 类任务（含每日 3 次全流程 + 每日 08:55 Token 续期检查）
+        schedule = wb_scheduler.upcoming_runs(datetime.now(TZ).replace(tzinfo=None), limit=8)
         limits = {kind: int(seconds // 60) for kind, seconds in
                   (getattr(wb_scheduler, "MAX_RUNTIME", {}) or {}).items()}
     except Exception:
@@ -1101,7 +1106,7 @@ def build_overview():
         "busy": _workbuddy_busy(),
         "token_health": token_health(),
         "doubao": _doubao_summary_safe(),
-        "meta": {"host": HOST, "port": PORT, "version": "3.1.0", "token_auth": bool(DASH_TOKEN)},
+        "meta": {"host": HOST, "port": PORT, "version": "3.2.0", "token_auth": bool(DASH_TOKEN)},
     }
 
 
@@ -1143,7 +1148,7 @@ def _log_request_exception(handler, exc):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "WBDash/1.5"
+    server_version = "WBDash/3.2"
     disable_nagle_algorithm = True
     timeout = 30  # 单连接 socket 读写超时，防慢速客户端长期占用线程
 

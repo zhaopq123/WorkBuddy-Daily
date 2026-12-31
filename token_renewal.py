@@ -303,6 +303,20 @@ def doubao_cookie_overview() -> list[dict]:
         if not isinstance(a, dict):
             continue
         exp_ms = a.get("cookie_expires_at")
+        if exp_ms not in (None, ""):
+            try:
+                exp_ms = int(float(exp_ms))
+            except (TypeError, ValueError, OverflowError):
+                exp_ms = None
+        else:
+            exp_ms = None
+        expires_text = ""
+        if exp_ms:
+            try:
+                expires_text = datetime.fromtimestamp(exp_ms / 1000, TZ8).strftime("%Y-%m-%d %H:%M")
+            except (OverflowError, OSError, ValueError):
+                expires_text = ""
+                exp_ms = None
         days_left = round((exp_ms - now_ms) / 86400000.0, 1) if exp_ms else None
         last_state = a.get("last_state") or ""
         out.append({
@@ -310,7 +324,7 @@ def doubao_cookie_overview() -> list[dict]:
             "enabled": a.get("enabled") is not False,
             "cookie_updated_at": str(a.get("cookie_updated_at") or a.get("added_at") or "—"),
             "cookie_expires_at": exp_ms,
-            "expires_text": datetime.fromtimestamp(exp_ms / 1000, TZ8).strftime("%Y-%m-%d %H:%M") if exp_ms else "",
+            "expires_text": expires_text,
             "days_left": days_left,
             "last_state": last_state,
             "last_verified_at": str(a.get("last_verified_at") or ""),

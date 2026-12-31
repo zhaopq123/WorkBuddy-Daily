@@ -508,7 +508,7 @@
           <span v-if="schedulerPid" class="mono">PID {{ schedulerPid }}</span>
         </div>
         <div class="foot-line">
-          <span>v{{ meta.version || '3.1.0' }}</span>
+          <span>v{{ meta.version || '3.2.0' }}</span>
           <span>·</span>
           <span>已运行 {{ fmtDuration(overview && overview.server_uptime_sec) }}</span>
         </div>
@@ -1540,7 +1540,7 @@
           <div class="panel" style="margin-bottom:0">
             <div class="panel-head"><h3>关于</h3></div>
             <el-descriptions :column="2" border size="small">
-              <el-descriptions-item label="版本">{{ meta.version || '3.1.0' }}</el-descriptions-item>
+              <el-descriptions-item label="版本">{{ meta.version || '3.2.0' }}</el-descriptions-item>
               <el-descriptions-item label="服务地址">{{ meta.host }}:{{ meta.port }}</el-descriptions-item>
               <el-descriptions-item label="已运行">{{ fmtDuration(overview && overview.server_uptime_sec) }}</el-descriptions-item>
               <el-descriptions-item label="数据源">state/dashboard_history.jsonl</el-descriptions-item>
@@ -2484,7 +2484,7 @@
             statusText: r.label || (isOk ? "已签到" : "未签"),
             pillCls: this.dbPillClass(r),
             streakText: (r.continuous_days || 0) + " 天",
-            creditText: (r.available_total !== null && r.available_total !== undefined) ? String(r.available_total) : "待查询",
+            creditText: (r.available_total !== null && r.available_total !== undefined) ? Number(r.available_total).toLocaleString() : "待查询",
             creditSub: "可用赠送额度",
             tipText: isOk ? (r.reward ? ("今日奖励 +" + r.reward + " 已入账") : "今日已签") : (r.reward ? ("今日可领 +" + r.reward + " 额度") : "点「签到」实时核实"),
             tipWarn: r.status === "auth_expired",
@@ -2627,7 +2627,7 @@
         if (this.signinFlowPlatform !== "wb") {
           (this.dbAllEvents || []).forEach((e) => {
             out.push({
-              timeText: String(e.ts || "").replace("T", " ").slice(0, 19),
+              timeText: fmtEventTime(e.ts),
               sortKey: String(e.ts || "").replace("T", " "),
               platform: "db", account: e.name,
               actionLabel: e.action_label || e.action || "签到",
@@ -2642,7 +2642,7 @@
           (this.history || []).slice().reverse().forEach((rec) => {
             (rec.accounts || []).forEach((a) => {
               out.push({
-                timeText: fmtTs(rec.ts),
+                timeText: fmtEventTime(rec.ts),
                 sortKey: rec.ts || "",
                 platform: "wb",
                 account: a.nickname || a.name || "",
@@ -2877,7 +2877,6 @@
       this.applyTheme(this.settings.theme);
       this.startTimers();
       this.loadOverview();
-      this.loadDoubao(true);
       this.loadRenewal();
       this.resumeWechatLogin();
     },
@@ -2914,13 +2913,11 @@
       },
       applyRoute(r) {
         this.route = { name: r.name, accountIdx: r.accountIdx, dbName: r.dbName || null, tab: r.tab || null };
-        if (r.name === "doubao") this.loadDoubao(true);
-        if (r.name === "doubao_account") {
-          this.loadDoubao(true);
-          if (r.dbName) this.loadDbDetail(r.dbName, false, false);
-        }
-        if (r.name === "records") {
-          this.$nextTick(() => this.onEnterRecords(r.tab || "signin"));
+        // 豆包账号数据同时驱动总览合并表、平台卡计数与侧栏，进入相关页或首次进入任何页时统一加载
+        if (r.name === "overview" || r.name === "doubao" || r.name === "doubao_account") this.loadDoubao(true);
+        else if (!this.dbData) this.loadDoubao(true);
+        if (r.name === "doubao_account" && r.dbName) {
+          this.loadDbDetail(r.dbName, false, false);
         }
         if (r.openAdd) {
           this.openLoginDialog();
@@ -3100,8 +3097,12 @@
           if (evs.length) {
             const claimed = evs.filter((e) => e.result === "claimed");
             const already = evs.filter((e) => e.result === "already");
-            const failed = evs.filter((e) => ["auth_expired", "write_failed", "write_unknown", "no_activity", "risk_fused"].includes(e.result));
-            if (failed.length && !claimed.length) {
+            const failed = evs.filter((e) => ["auth_expired", "write_failed", "write_unknown", "no_activity", "risk_fused", "read_failed", "detail_error"].includes(e.result));
+            if (failed.length && claimed.length) {
+              kind = "warn"; badge = "部分成功";
+              const sumRw = claimed.reduce((s, e) => s + (Number(e.reward_gained) || 0), 0);
+              mainText = claimed.length + " 个账号签到成功（共 +" + sumRw + "），" + failed.length + " 个未完成：" + (failed[0].msg || "请查看明细");
+            } else if (failed.length) {
               kind = "err"; badge = "未完成"; mainText = failed[0].msg || "签到未完成，请检查登录态";
             } else if (claimed.length) {
               kind = "ok"; badge = "签到成功";
@@ -3111,6 +3112,11 @@
               kind = "info"; badge = "已核实";
               mainText = already.length === 1 ? already[0].msg : (already.length + " 个账号今日均已签到，无需重复领取");
             }
+          } else if (data.ok === false) {
+            // 后端执行失败/超时且没有明细事件时不得假报绿色「已完成」
+            kind = data.error ? "warn" : "err";
+            badge = data.error ? "提示" : "未完成";
+            mainText = data.error || data.message || "签到未完成，请查看执行输出";
           } else if (data.error) {
             kind = "warn"; badge = "提示"; mainText = data.error;
           }
@@ -3475,7 +3481,7 @@
           this.refreshTimer = setInterval(() => {
             this.loadOverview(true);
             if (this.route.name === "records" && this.recordsTab === "logs") this.loadLog(true);
-            if (this.route.name === "doubao" || this.route.name === "doubao_account") this.loadDoubao(true);
+            if (["overview", "doubao", "doubao_account"].includes(this.route.name)) this.loadDoubao(true);
           }, this.settings.interval * 1000);
         }
       },
@@ -3515,12 +3521,12 @@
           }
         } finally {
           if (silent) this.overviewAutoPending = false;
-          if (!silent && seq === this.overviewSeq) this.loading = false;
+          if (!silent) this.loading = false;
         }
       },
       manualRefresh() {
         this.loadOverview();
-        if (this.route.name === "doubao" || this.route.name === "doubao_account") {
+        if (["overview", "doubao", "doubao_account"].includes(this.route.name)) {
           this.loadDoubao(false);
           if (this.route.name === "doubao_account" && this.route.dbName) this.loadDbDetail(this.route.dbName, false, false);
         }
@@ -3543,7 +3549,10 @@
           const data = await resp.json();
           if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
           this.$message.success(data.message || "已在后台开始查询");
-          [3000, 8000, 15000, 30000].forEach((ms) => setTimeout(() => this.loadOverview(true), ms));
+          [3000, 8000, 15000, 30000].forEach((ms) => setTimeout(() => {
+            this.loadOverview(true);
+            if (this.route.name === "overview") this.loadDoubao(true);
+          }, ms));
         } catch (err) {
           this.$message.warning((err && err.message) ? err.message : "触发查询失败");
         } finally {
@@ -4024,7 +4033,18 @@
             };
           }
         } catch (e) {
-          if (seq === this.dbDetailSeq && withLoading) this.$message.warning("刷新积分失败：" + ((e && e.message) || e));
+          if (seq === this.dbDetailSeq) {
+            const msg = (e && e.message) || String(e);
+            if (!this.dbDetail) {
+              this.dbReceipt = {
+                kind: "warn", badge: "加载失败",
+                text: "加载「" + name + "」详情失败：" + msg + "（可点「刷新积分与状态」重试）",
+                lines: [], time: new Date().toLocaleTimeString("zh-CN", { hour12: false }), duration: ""
+              };
+            } else if (withLoading) {
+              this.$message.warning("刷新积分失败：" + msg);
+            }
+          }
         } finally {
           if (seq === this.dbDetailSeq) {
             this.dbDetailLoading = false;
