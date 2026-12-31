@@ -195,9 +195,11 @@ class BridgeRound2Tests(unittest.TestCase):
             "启用号": {"status": "claimed", "total_amount": 200},
             "停用号": {"status": "claimed", "total_amount": 300},
         }}}
+        fixed_now = dt.datetime(2026, 12, 31, 23, 0, tzinfo=db.TZ8)
         with tempfile.TemporaryDirectory() as tmp:
             fake = _make_dc(tmp, cfg, ledger)
-            with mock.patch.object(db, "load_dc", return_value=fake):
+            with mock.patch.object(db, "load_dc", return_value=fake), \
+                 mock.patch.object(db, "beijing_now", return_value=fixed_now):
                 ov = db.build_overview()
                 code, detail = db.account_detail({"name": "停用号", "local_only": True})
         today = [c for c in ov["calendar"] if c["date"] == "2026-12-31"][0]
@@ -205,10 +207,12 @@ class BridgeRound2Tests(unittest.TestCase):
         self.assertEqual("claimed", today["items"]["启用号"])
         self.assertEqual(1, today["done"])
         self.assertEqual(1, today["total"])
-        self.assertEqual(300, ov["trend"][-1]["totals"]["停用号"])
+        trend_day = [t for t in ov["trend"] if t["full_date"] == "2026-12-31"][0]
+        self.assertEqual(300, trend_day["totals"]["停用号"])
         self.assertEqual(200, code)
-        self.assertEqual("claimed", detail["calendar"][-1]["status"])
-        self.assertEqual("lv3", detail["calendar"][-1]["cls"])
+        cal_day = [c for c in detail["calendar"] if c["date"] == "2026-12-31"][0]
+        self.assertEqual("claimed", cal_day["status"])
+        self.assertEqual("lv3", cal_day["cls"])
 
     def test_overview_row_exposes_last_state_for_detail_cookie_status(self):
         cfg = {"accounts": [{"name": "过期号", "cookie": "c", "seed": "s", "last_state": "auth_expired"}], "settings": {}}
