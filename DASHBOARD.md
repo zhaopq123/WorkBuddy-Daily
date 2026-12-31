@@ -175,11 +175,11 @@ exec python3 scheduler.py >> logs/scheduler.out.log 2>&1
 
 - **添加豆包账号**：点击「添加豆包账号」打开弹窗（默认「扫码登录」，可切「手机号登录」/「Cookie 导入」）：
   - **扫码登录**：支持通过本机可选的「无头浏览器扫码桥」生成豆包官网登录框原版二维码（用手机**豆包 App 或飞书 App 内「扫一扫」**，不要用抖音 App、微信或相机扫）；手机确认后由官网页面完成登录，Cookie 经鉴权通道回传服务端，只读校验后入库，不下发前端、不写日志。未配置扫码桥时走直接 passport 二维码会话。
-  - **手机号登录**：11 位手机号 → 获取验证码 → 输入验证码登录。服务端强制同号 60 秒限发与在途并发锁，官方 `mix_mode`（XOR-5 hex）编码，绝不自动重试发码；遇滑块/二次安全验证会提示改用 Cookie 导入或稍后重试。
+  - **手机号登录**：11 位手机号 → 获取验证码 → 输入验证码登录。发码与验码统一在常驻预热浏览器（`doubao_sms_worker.mjs`）同源页面内执行，共享 CookieJar/设备指纹/`bdms` 签名（同时带 `a_bogus`+`msToken`）；服务端强制同号 60 秒限发与在途并发锁、单命令最多放行 1 个上游请求，绝不自动重试发码；遇滑块/二次安全验证提示改用扫码或稍后重试。
   - **Cookie 导入**：弹窗提供一键复制的提取代码指引（在已登录豆包官网的浏览器控制台执行复制 `document.cookie`），填备注名粘贴后只读校验入库。
 - **去重与命名**：按 `uid`（或手机号哈希 `account_key`）去重；同账号重登原地更新 Cookie 并保留备注名与设备 `seed`；明文手机号不写入配置文件。
 - **赠送额度与签到明细**：详情页实时查询官方额度面板，展示当前可用赠送额度（区别于含已消耗的累计获得）、套餐名、赠送批次明细（默认未用完优先按到期升序，可勾选显示已用完）、签到流水与阶段奖励进度。
-- **签到与定时分工**：定时签到由项目内统一调度器 `wbdaily`（`scheduler.py`）在独立轨道按设定时间点严格触发（默认 `09:35` 单时点，页面修改约 10 秒生效，空列表暂停）；以独立子进程执行 `doubao_bridge.py --run-scheduled`（`manual=False`，不带 `--refresh-checked`），不碰 WorkBuddy Token。领取写走真浏览器页内官方签名模块 `doubao_browser_sign.mjs`（由 `doubao_core.py` 经 proot 调 Node + Chrome 执行，`msToken` 预热 + `bdms` 原生 `a_bogus` 签名 + 写后 `detail` 复查），每号每天最多 1 次写。触发 `710010702`（`risk_fused`）或写失败/结果未知后当天自动与手动均硬熔断不再写（手动「立即签到」对已终态账号只做只读核实并提示熔断保护）；写前安全中止记 `read_failed` 不熔断。「刷新积分与状态」与「只读查询」只读官方面板，绝不领取。
+- **签到与定时分工**：定时签到由 `wbdaily`（`scheduler.py`）在独立轨道触发（默认 `08:00` 单时点，页面修改约 10 秒生效，空列表暂停），执行 `doubao_bridge.py --run-scheduled`（不碰 WorkBuddy Token）。签到优先走常驻预热 Worker `doubao_sign_worker.mjs`（每账号独立 Chrome 进程+直连页面 WS，预热复用 `msToken`/`bdms`；会话间不空睡、仅按真实写间隔），Worker 未连接时回退 `doubao_browser_sign.mjs` 冷启动；写后 `detail` 复查已签才算 `claimed`。按用户 2026-12-31 指令已取消当天硬熔断，`710010702`/写失败只记状态、下轮可继续重试（终态仅 `claimed`/`already`/`no_task`/`auth_expired`）；保留出口双签名硬闸、错 UID 拒绝、单次最多放行 1 写与超时撤销对账。历史记录中旧版只读熔断拦截显示「未发请求·仅核实」且不进入「只看签到」。「刷新积分与状态」多账号并行只读查询，绝不领取。
 - **相关接口与设置**：`POST /api/doubao/schedule`（保存时间点）、`POST /api/doubao/account-detail`（详情聚合，`refresh` 实时只读拉面板）、`POST /api/doubao/events`（签到事件流）、`GET /api/token-renewal`（续期状态）；`DOUBAO_SMS_TYPE`（默认 `24`）可覆盖短信 `type`。
 - 注意：豆包会话 Cookie 无长期 refresh token，过期失效后页面会红标提醒重新登录；所有 `/api/doubao/*` 接口均走统一 CSRF 写保护与可选 `WBDASH_TOKEN` 鉴权，Cookie/token 在日志与接口中一律脱敏或不下发。
 
