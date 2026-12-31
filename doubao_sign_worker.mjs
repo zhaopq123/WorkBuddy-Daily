@@ -78,6 +78,27 @@ const WORKER_IDLE_MS = Math.max(120000, Number(argVal('--idle-ms', '600000')) ||
 const CHROME_IDLE_MS = 5 * 60 * 1000;
 const MAX_CHROME = 2;
 const TAG = String(argVal('--tag', 'default'));
+const STATE_FILE = String(argVal('--state-file', ''));
+
+function writeSelfState(port) {
+  if (!STATE_FILE) return;
+  try {
+    const tmp = STATE_FILE + '.tmp-' + process.pid;
+    fs.writeFileSync(tmp, JSON.stringify({ port, token, tag: TAG, pid: process.pid }), { mode: 0o600 });
+    fs.renameSync(tmp, STATE_FILE);
+    try { fs.chmodSync(STATE_FILE, 0o600); } catch {}
+  } catch (e) {
+    log('STATE_WRITE_WARN:' + String(e && e.message || e).slice(0, 60));
+  }
+}
+
+function clearSelfState() {
+  if (!STATE_FILE) return;
+  try {
+    const cur = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    if (cur && cur.tag === TAG) fs.unlinkSync(STATE_FILE);
+  } catch {}
+}
 const CHROME = process.env.DB_SIGN_CHROME || '/home/zpq/apps/qr-bridge/chrome-linux-arm64/chrome';
 const SCENE = 'pc_incentive_task_mvp_v3';
 const HOME_PAGE = 'https://www.doubao.com/chat/';
@@ -147,6 +168,7 @@ async function cleanupAll() {
     await destroyProc(s);
   }
   procs.clear();
+  clearSelfState();
 }
 
 async function createProc(key, cookie, timings) {
@@ -654,5 +676,6 @@ setInterval(async () => {
 
 server.listen(0, '127.0.0.1', () => {
   const addr = server.address();
+  writeSelfState(addr.port);
   log('SIGN_WORKER_READY:' + JSON.stringify({ port: addr.port, tag: TAG, pid: process.pid }));
 });

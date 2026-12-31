@@ -63,6 +63,19 @@ class SignWorkerRoutingTests(unittest.TestCase):
         self.assertEqual("read_failed", r["state"])
         self.assertIn("/cancel", [c[1] for c in calls])
 
+    def test_7_sign_via_worker_builds_key_and_calls_worker(self):
+        import hashlib
+        with mock.patch.object(dc, "_ensure_sign_worker", return_value={"port": 123, "token": "tok"}), \
+             mock.patch.object(dc, "_sign_worker_http", return_value={"state": "already", "code": 0, "dispatched": False}) as h:
+            res, disp = dc._sign_via_worker("sessionid=abc123; msToken=x", "u1", {}, "", 30.0)
+        self.assertEqual("already", res["state"])
+        self.assertFalse(disp)
+        sign_calls = [c[0] for c in h.call_args_list if c[0][3] == "/sign"]
+        self.assertEqual(1, len(sign_calls))
+        payload = sign_calls[0][4]
+        self.assertEqual(hashlib.sha256("abc123".encode()).hexdigest()[:16], payload["account_key"])
+        self.assertEqual("u1", payload["expected_uid"])
+
     def test_5_worker_mjs_syntax_and_guard_self_test(self):
         node = shutil.which("node")
         if not node:

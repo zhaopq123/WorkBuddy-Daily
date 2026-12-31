@@ -879,8 +879,13 @@ def _sign_worker_script() -> Path:
     return Path(os.environ.get("DOUBAO_SIGN_WORKER_MJS") or (Path(__file__).resolve().parent / "doubao_sign_worker.mjs"))
 
 
+def _sign_worker_state_dir() -> Path:
+    # 固定用仓库内置 state/doubao，所有调用方（wbdash 绑定目录、CLI 子进程、临时脚本）共用同一锁与状态文件
+    return Path(__file__).resolve().parent / "state" / "doubao"
+
+
 def _sign_worker_state_path() -> Path:
-    return home_dir() / "sign_worker.json"
+    return _sign_worker_state_dir() / "sign_worker.json"
 
 
 def _sign_worker_http(port: int, token: str, method: str, path: str, payload: dict | None = None, timeout: float = 5.0) -> dict:
@@ -928,7 +933,7 @@ def _ensure_sign_worker(settings: dict | None = None) -> dict:
     except Exception:
         pass
 
-    lock_path = home_dir() / "logs" / "sign_worker_start.lock"
+    lock_path = _sign_worker_state_dir() / "logs" / "sign_worker_start.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     import fcntl
     with open(lock_path, "a+") as lf:
@@ -961,7 +966,7 @@ def _ensure_sign_worker(settings: dict | None = None) -> dict:
                 json.dump({"token": token}, fh)
             tok_proot = "/tmp/" + os.path.basename(tok_host)
 
-            log_p = home_dir() / "logs" / "sign_worker.log"
+            log_p = _sign_worker_state_dir() / "logs" / "sign_worker.log"
             try:
                 if log_p.exists() and log_p.stat().st_size > 2 * 1024 * 1024:
                     os.truncate(log_p, 0)
@@ -971,27 +976,25 @@ def _ensure_sign_worker(settings: dict | None = None) -> dict:
             try:
                 proc = subprocess.Popen(
                     [PROOT_DISTRO_BIN, "login", "ubuntu", "--", "/usr/local/bin/node", str(script_path),
-                     "--config-file", tok_proot, "--idle-ms", str(idle_ms), "--tag", tag],
+                     "--config-file", tok_proot, "--idle-ms", str(idle_ms), "--tag", tag, "--state-file", str(sf)],
                     stdin=subprocess.DEVNULL, stdout=lfh, stderr=subprocess.STDOUT,
                     start_new_session=True, close_fds=True,
                 )
             finally:
                 lfh.close()
 
-            port = None
+            meta = None
             deadline = time.time() + 22.0
             while time.time() < deadline:
                 try:
-                    for line in log_p.read_text(encoding="utf-8", errors="replace").splitlines()[-60:]:
-                        if line.startswith("SIGN_WORKER_READY:") and tag in line:
-                            obj = json.loads(line[len("SIGN_WORKER_READY:"):])
-                            if obj.get("tag") == tag and int(obj.get("port") or 0) > 0:
-                                port = int(obj["port"])
-                                break
+                    m = json.loads(sf.read_text(encoding="utf-8"))
+                    if isinstance(m, dict) and m.get("tag") == tag and int(m.get("port") or 0) > 0:
+                        cand = {"port": int(m["port"]), "token": str(m.get("token") or token), "tag": tag, "script_mtime": st}
+                        if _worker_probe(cand):
+                            meta = cand
+                            break
                 except Exception:
                     pass
-                if port:
-                    break
                 time.sleep(0.25)
 
             try:
@@ -1000,17 +1003,24 @@ def _ensure_sign_worker(settings: dict | None = None) -> dict:
             except OSError:
                 pass
 
-            meta = {"port": port, "token": token, "tag": tag, "script_mtime": st}
-            if not port or not _worker_probe(meta):
+            if meta is None:
+                try:
+                    if sf.exists():
+                        cur = json.loads(sf.read_text(encoding="utf-8"))
+                        if cur.get("tag") == tag:
+                            sf.unlink()
+                except Exception:
+                    pass
                 try:
                     proc.kill()
                 except Exception:
                     pass
                 raise _WorkerUnavailable("worker 启动握手超时")
-            tmp_meta = sf.with_suffix(".json.tmp")
-            tmp_meta.write_text(json.dumps(meta), encoding="utf-8")
-            os.chmod(tmp_meta, 0o600)
-            os.replace(tmp_meta, sf)
+            try:
+                sf.write_text(json.dumps(meta), encoding="utf-8")
+                os.chmod(sf, 0o600)
+            except Exception:
+                pass
             return meta
         finally:
             try:
