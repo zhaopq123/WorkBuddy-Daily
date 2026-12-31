@@ -13,6 +13,45 @@ import path from 'node:path';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// Pure network-gate predicate: a checkin request is only allowed toward Doubao if BOTH valid a_bogus and msToken are present in final URL
+function evaluateCheckinUrl(url) {
+  try {
+    const uo = new URL(url);
+    const ab = uo.searchParams.get('a_bogus') || '';
+    const ms = uo.searchParams.get('msToken') || '';
+    return {
+      ok: ab.length >= 20 && ms.length > 0,
+      has_a_bogus: ab.length >= 20,
+      ab_len: ab.length,
+      has_msToken: ms.length > 0,
+    };
+  } catch {
+    return { ok: false, has_a_bogus: false, ab_len: 0, has_msToken: false };
+  }
+}
+
+if (process.argv.includes('--self-test-guard')) {
+  const base = 'https://www.doubao.com/alice/ug/campaign/landing/checkin';
+  const cases = [
+    [`${base}?aid=497858&msToken=abc123&a_bogus=${'x'.repeat(196)}`, true],
+    [`${base}?aid=497858&msToken=abc123`, false],                       // missing a_bogus
+    [`${base}?aid=497858&msToken=abc123&a_bogus=short`, false],          // a_bogus too short
+    [`${base}?aid=497858&a_bogus=${'x'.repeat(196)}`, false],            // missing msToken
+    [`${base}?aid=497858`, false],                                       // both missing
+    [`${base}?aid=497858&msToken=&a_bogus=${'x'.repeat(196)}`, false],   // empty msToken
+    ['not a url', false],
+  ];
+  for (const [u, expected] of cases) {
+    const got = evaluateCheckinUrl(u).ok;
+    if (got !== expected) {
+      console.error('guard self-test FAILED for', u, 'got', got, 'expected', expected);
+      process.exit(1);
+    }
+  }
+  console.log('GUARD_SELF_TEST_OK cases=' + cases.length);
+  process.exit(0);
+}
+
 function emitResult(obj) {
   process.stdout.write('SIGN_RESULT_JSON:' + JSON.stringify(obj) + '\n');
 }
@@ -62,6 +101,9 @@ async function cleanup() {
 
 async function main() {
   let writeDispatched = false;
+  let guardBlocked = false;
+  let dispatchedNotified = false;
+  let lastDetailAb = false;
   if (!cookie) {
     return { state: 'auth_expired', code: 710012001, msg: 'Cookie 为空' };
   }
@@ -107,38 +149,48 @@ async function main() {
       if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); return; }
       if (m.method === 'Network.requestWillBeSent') {
         const u = m.params.request.url || '';
-        if (u.includes('/alice/ug/campaign/landing/checkin')) {
+        if (u.includes('/alice/ug/campaign/v3/detail/')) {
           try {
             const uo = new URL(u);
-            observed.push({
-              has_a_bogus: uo.searchParams.has('a_bogus'),
-              ab_len: (uo.searchParams.get('a_bogus') || '').length,
-              has_msToken: uo.searchParams.has('msToken'),
-            });
+            const ab = uo.searchParams.get('a_bogus') || '';
+            lastDetailAb = ab.length >= 20;
           } catch {}
         }
       }
-      if (interceptMode && m.method === 'Fetch.requestPaused') {
+      if (m.method === 'Fetch.requestPaused') {
         const { requestId, request } = m.params;
-        if ((request.url || '').includes('/alice/ug/campaign/landing/checkin')) {
-          try {
-            const uo = new URL(request.url);
-            observed.push({
-              has_a_bogus: uo.searchParams.has('a_bogus'),
-              ab_len: (uo.searchParams.get('a_bogus') || '').length,
-              has_msToken: uo.searchParams.has('msToken'),
-              intercepted: true,
-            });
-          } catch {}
-          const payload = interceptMode === 'risk'
-            ? { data: null, code: 710010702, msg: '系统错误', message: 'system error' }
-            : { code: 0, msg: '', data: { checked_in: true, idempotent: false, reward_amount: 200, reward_status: 3 } };
-          cdp('Fetch.fulfillRequest', {
-            requestId,
-            responseCode: 200,
-            responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
-            body: Buffer.from(JSON.stringify(payload), 'utf8').toString('base64'),
-          }).catch(() => {});
+        const url = (request && request.url) || '';
+        if (url.includes('/alice/ug/campaign/landing/checkin')) {
+          // FINAL network-layer URL (after page bdms hooks): this is ground truth
+          const ev = evaluateCheckinUrl(url);
+          observed.push({ ...ev, from_fetch_guard: true });
+
+          if (interceptMode) {
+            // Test drill mode: NEVER allow any checkin packet onto network; fulfill locally
+            const payload = interceptMode === 'risk'
+              ? { data: null, code: 710010702, msg: '系统错误', message: 'system error' }
+              : { code: 0, msg: '', data: { checked_in: true, idempotent: false, reward_amount: 200, reward_status: 3 } };
+            cdp('Fetch.fulfillRequest', {
+              requestId,
+              responseCode: 200,
+              responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+              body: Buffer.from(JSON.stringify(payload), 'utf8').toString('base64'),
+            }).catch(() => {});
+            return;
+          }
+
+          // Live mode: hard gate — kill locally if a_bogus or msToken missing/invalid
+          if (!ev.ok) {
+            guardBlocked = true;
+            cdp('Fetch.failRequest', { requestId, errorReason: 'Aborted' }).catch(() => {});
+            return;
+          }
+          if (!dispatchedNotified) {
+            dispatchedNotified = true;
+            writeDispatched = true;
+            process.stdout.write('WRITE_DISPATCHED:1\n');
+          }
+          cdp('Fetch.continueRequest', { requestId }).catch(() => {});
           return;
         }
         cdp('Fetch.continueRequest', { requestId }).catch(() => {});
@@ -163,9 +215,8 @@ async function main() {
     await cdp('Network.enable');
     await cdp('Page.enable');
     await cdp('Runtime.enable');
-    if (interceptMode) {
-      await cdp('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
-    }
+    // Always arm the network-layer gate for checkin URL only (narrow pattern: never pauses page assets or detail)
+    await cdp('Fetch.enable', { patterns: [{ urlPattern: '*landing/checkin*', requestStage: 'Request' }] });
     await cdp('Network.setCookies', { cookies });
     await cdp('Page.navigate', { url: 'https://www.doubao.com/chat/' });
 
@@ -215,44 +266,74 @@ async function main() {
     }
     const group = (warm && warm.group) || SCENE;
 
-    // 3) read-only detail check inside page before writing
-    const pre = await evalJs(`(async () => {
-      const r = await fetch('https://www.doubao.com/alice/ug/campaign/v3/detail/?aid=497858&language=zh&device_platform=web&doubao_device_platform=web&web_platform=desktop', {
-        method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json', 'Agw-Js-Conv': 'str'},
-        body: JSON.stringify({campaign_group_code: ${JSON.stringify(group)}})
-      });
-      const j = await r.json();
-      const t = (j.data?.tasks || []).find(x => x.task_kind === 'daily_signin');
-      return {code: j.code, hasTask: Boolean(t), checked: Boolean(t?.daily_checkin?.checked_in_today), reward: t?.daily_checkin?.reward?.reward_amount || 200};
-    })()`, 20000);
+    // 3) read-only detail check inside page + require proof that bdms hook is signing (a_bogus on read-only detail URL)
+    let pre = null;
+    let bdmsReady = false;
+    for (let attempt = 0; attempt < 8 && Date.now() < deadline - 15000; attempt++) {
+      lastDetailAb = false;
+      pre = await evalJs(`(async () => {
+        try {
+          const r = await fetch('https://www.doubao.com/alice/ug/campaign/v3/detail/?aid=497858&language=zh&device_platform=web&doubao_device_platform=web&web_platform=desktop', {
+            method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json', 'Agw-Js-Conv': 'str'},
+            body: JSON.stringify({campaign_group_code: ${JSON.stringify(group)}})
+          });
+          const j = await r.json();
+          const t = (j.data?.tasks || []).find(x => x.task_kind === 'daily_signin');
+          return {code: j.code, hasTask: Boolean(t), checked: Boolean(t?.daily_checkin?.checked_in_today), reward: t?.daily_checkin?.reward?.reward_amount || 200};
+        } catch (e) { return {code: -1, err: String(e)}; }
+      })()`, 15000);
+      await sleep(400); // allow Network.requestWillBeSent event to arrive over CDP
+      if (pre && pre.code === 0 && pre.hasTask && !pre.checked && lastDetailAb) {
+        bdmsReady = true;
+        break;
+      }
+      if (pre && pre.code === 0) {
+        if (!pre.hasTask) return { state: 'no_task', code: 0, msg: '账号无每日签到任务' };
+        if (pre.checked) return { state: 'already', code: 0, msg: '浏览器内复查今日已签，未发送写请求' };
+      }
+      await sleep(2000);
+    }
 
     if (!pre || pre.code !== 0) {
       return { state: 'read_failed', code: (pre && pre.code) || -1, msg: '浏览器内复查任务面板失败（未发送签到写请求）' };
     }
-    if (!pre.hasTask) return { state: 'no_task', code: 0, msg: '账号无每日签到任务' };
-    if (pre.checked) return { state: 'already', code: 0, msg: '浏览器内复查今日已签，未发送写请求' };
+    if (!bdmsReady) {
+      return { state: 'read_failed', code: -1, msg: '官网 bdms 签名钩子未就绪（只读 detail 未带 a_bogus），已放弃写请求（0 字节外发）' };
+    }
 
-    // 4) AT MOST ONE write, with explicit msToken in URL + bdms signing a_bogus
-    writeDispatched = true;
-    process.stdout.write('WRITE_DISPATCHED:1\n');
+    // 4) AT MOST ONE write — actual dispatch controlled ONLY by Fetch gate (prints WRITE_DISPATCHED only on continueRequest)
     const writeRes = await evalJs(`(async () => {
-      const params = new URLSearchParams({
-        aid: '497858', language: 'zh', device_platform: 'web', doubao_device_platform: 'web', real_aid: '497858',
-        web_platform: 'desktop', samantha_web: '1', region: 'CN', sys_region: 'CN',
-        msToken: ${JSON.stringify(msToken)}
-      });
-      const r = await fetch('https://www.doubao.com/alice/ug/campaign/landing/checkin?' + params.toString(), {
-        method: 'POST', credentials: 'include',
-        headers: {'Content-Type': 'application/json', 'Agw-Js-Conv': 'str'},
-        body: JSON.stringify({scene: ${JSON.stringify(group)}})
-      });
-      const txt = await r.text();
-      let j = null; try { j = JSON.parse(txt); } catch {}
-      return {httpStatus: r.status, json: j};
-    })()`, 30000);
+      try {
+        const params = new URLSearchParams({
+          aid: '497858', language: 'zh', device_platform: 'web', doubao_device_platform: 'web', real_aid: '497858',
+          web_platform: 'desktop', samantha_web: '1', region: 'CN', sys_region: 'CN',
+          msToken: ${JSON.stringify(msToken)}
+        });
+        const r = await fetch('https://www.doubao.com/alice/ug/campaign/landing/checkin?' + params.toString(), {
+          method: 'POST', credentials: 'include',
+          headers: {'Content-Type': 'application/json', 'Agw-Js-Conv': 'str'},
+          body: JSON.stringify({scene: ${JSON.stringify(group)}})
+        });
+        const txt = await r.text();
+        let j = null; try { j = JSON.parse(txt); } catch {}
+        return {httpStatus: r.status, json: j};
+      } catch (e) {
+        return {thrown: String(e && e.message || e)};
+      }
+    })()`, 25000);
 
     await sleep(800);
-    const meta = observed.length ? observed[observed.length - 1] : {};
+    const meta = observed.length ? observed[observed.length - 1] : { ok: false };
+
+    // Local gate interception takes priority over everything else: request was killed inside browser, NEVER sent to Doubao
+    if (!interceptMode && (guardBlocked || !meta.ok || !writeDispatched)) {
+      return {
+        state: 'read_failed',
+        code: -1,
+        msg: `本地签名守门拦截：${guardBlocked ? 'Fetch 守门员 failRequest 掐死请求' : '请求未通过守门放行'}（ab=${meta.has_a_bogus}, ms=${meta.has_msToken}），0 字节发往豆包`,
+        ab_present: Boolean(meta.has_a_bogus), ms_present: Boolean(meta.has_msToken),
+      };
+    }
 
     if (interceptMode) {
       // intercepted locally at browser network layer: never hit Doubao checkin endpoint

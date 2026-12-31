@@ -28,8 +28,10 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -744,11 +746,11 @@ def build_overview() -> dict:
                 "attempts": ent.get("attempts", 0),
                 "last_at": last_at,
                 "detail": sanitize(str(ent.get("detail") or ""))[:200],
-                "continuous_days": ent.get("continuous_days"),
-                "total_amount": ent.get("total_amount"),
+                "continuous_days": (a.get("live_panel") or {}).get("continuous_days") if (a.get("live_panel") or {}).get("continuous_days") is not None else ent.get("continuous_days"),
+                "total_amount": (a.get("live_panel") or {}).get("progress_total") if (a.get("live_panel") or {}).get("progress_total") is not None else ent.get("total_amount"),
                 "reward": ent.get("reward") if ent.get("reward") is not None else (a.get("live_panel") or {}).get("today_reward"),
-                "available_total": ent.get("available_total") if ent.get("available_total") is not None else (a.get("live_panel") or {}).get("available_total"),
-                "total_days": ent.get("total_days") or (a.get("live_panel") or {}).get("total_days"),
+                "available_total": (a.get("live_panel") or {}).get("available_total") if (a.get("live_panel") or {}).get("available_total") is not None else ent.get("available_total"),
+                "total_days": (a.get("live_panel") or {}).get("total_days") if (a.get("live_panel") or {}).get("total_days") is not None else ent.get("total_days"),
                 "live_panel_at": a.get("live_panel_at") or "",
                 "added_at": a.get("added_at") or "",
                 "cookie_updated_at": a.get("cookie_updated_at") or a.get("updated_at") or a.get("added_at") or "",
@@ -1283,15 +1285,10 @@ def sms_send(body: dict) -> tuple[int, dict]:
         _SMS_INFLIGHT.add(phone_key)
 
     try:
-        cj, opener = new_passport_session()
-        csrf = _ensure_csrf(cj, opener)
-        # 单次请求，绝不自动重试（防重复发送短信）
-        _, data, raw_text = _http_call(
-            opener, "POST", "/passport/web/send_code/",
-            query={"aid": "497858", "ts": str(int(_now_ts()))},
-            form=build_send_code_data(mobile, sms_type_int),
-            csrf=csrf, timeout=20,
-        )
+        # 发码与后续验码统一在同一个常驻浏览器会话内完成（同域 CookieJar + 设备指纹 + bdms 签名），单次请求绝不自动重试
+        br = _worker_sms_send(mobile, build_send_code_data(mobile, sms_type_int))
+        data = br.get("data") if isinstance(br.get("data"), dict) else {}
+        raw_text = json.dumps(data, ensure_ascii=False)
         d = data.get("data") if isinstance(data.get("data"), dict) else {}
         err_code = d.get("error_code")
         msg_top = str(data.get("message") or "")
@@ -1308,7 +1305,7 @@ def sms_send(body: dict) -> tuple[int, dict]:
             _SMS_LAST_SENT[phone_key] = _now_ts()
             _SMS_SESSIONS[sid] = {
                 "created": _now_ts(), "mobile": mobile, "label": label, "force": force,
-                "cj": cj, "opener": opener,
+                "via_worker": True,
             }
         return 200, {"ok": True, "session_id": sid, "retry_after": SMS_SEND_INTERVAL, "message": "验证码已发送，请注意查收短信"}
     except Exception as exc:
@@ -1316,6 +1313,208 @@ def sms_send(body: dict) -> tuple[int, dict]:
     finally:
         with _STATE_LOCK:
             _SMS_INFLIGHT.discard(phone_key)
+
+
+# --------------------------------------------------------------------------
+# 常驻 SMS 登录浏览器工作进程管理（按需启动、单进程内发码+验码同源同 CookieJar、闲置自动退出、父进程退出自动清理）
+# --------------------------------------------------------------------------
+
+_SMS_WORKER = {"proc": None, "q": None, "ready": False, "dry": False, "err": None}
+_SMS_WORKER_PROC_LOCK = threading.RLock()
+_SMS_CALL_LOCK = threading.Lock()
+_SMS_WARMING = False
+
+
+def _reset_sms_worker() -> None:
+    with _SMS_WORKER_PROC_LOCK:
+        proc = _SMS_WORKER.get("proc")
+        _SMS_WORKER["proc"] = None
+        _SMS_WORKER["q"] = None
+        _SMS_WORKER["ready"] = False
+        _SMS_WORKER["dry"] = False
+        if proc is not None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            try:
+                proc.stdin and proc.stdin.close()
+            except Exception:
+                pass
+    # 兜底回收本工作进程专属前缀（db-smswork-）的残留浏览器进程与临时目录，绝不动其他进程
+    try:
+        for n in os.listdir("/proc"):
+            if not n.isdigit():
+                continue
+            try:
+                with open(f"/proc/{n}/cmdline", "rb") as _fh:
+                    cmd = _fh.read().replace(b"\x00", b" ").decode("utf-8", "ignore")
+                if "db-smswork-" in cmd and int(n) != os.getpid() and "python" not in cmd[:40]:
+                    os.kill(int(n), 9)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    proot_tmp = "/data/data/com.termux/files/usr/var/lib/proot-distro/containers/ubuntu/rootfs/tmp"
+    try:
+        if os.path.isdir(proot_tmp):
+            for name in os.listdir(proot_tmp):
+                if name.startswith("db-smswork-"):
+                    shutil.rmtree(os.path.join(proot_tmp, name), ignore_errors=True)
+    except Exception:
+        pass
+
+
+def _start_sms_worker_locked(dry: bool = False):
+    proc = _SMS_WORKER.get("proc")
+    if proc is not None and proc.poll() is None and _SMS_WORKER.get("q") is not None:
+        if bool(_SMS_WORKER.get("dry")) == bool(dry):
+            return proc
+        # 演练与真实会话绝不共用同一个浏览器进程，避免状态交叉
+        _reset_sms_worker()
+    _reset_sms_worker()
+    script = Path(__file__).resolve().parent / "doubao_sms_worker.mjs"
+    if not script.is_file():
+        raise RuntimeError(f"短信登录工作进程脚本不存在：{script}")
+    proot_distro = "/data/data/com.termux/files/usr/bin/proot-distro"
+    if not os.path.isfile(proot_distro):
+        raise RuntimeError("未找到 proot-distro，短信浏览器登录仅支持 vivo 环境")
+    import queue as _queue
+    from collections import deque as _deque
+    q = _queue.Queue()
+    err_q = _deque(maxlen=60)
+    proc = subprocess.Popen(
+        [proot_distro, "login", "ubuntu", "--", "/usr/local/bin/node", str(script)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", bufsize=1,
+    )
+
+    def _reader(out_pipe, out_q):
+        try:
+            for line in out_pipe:
+                out_q.put(line)
+        except Exception:
+            pass
+        finally:
+            out_q.put(None)
+
+    def _err_reader(err_pipe, buf):
+        try:
+            for line in err_pipe:
+                s = line.strip()
+                if s:
+                    buf.append(s[:200])
+        except Exception:
+            pass
+
+    t = threading.Thread(target=_reader, args=(proc.stdout, q), daemon=True)
+    t.start()
+    threading.Thread(target=_err_reader, args=(proc.stderr, err_q), daemon=True).start()
+    try:
+        greet = q.get(timeout=10)
+        if greet is None or not str(greet).strip().startswith("SMS_WORKER_RESP:"):
+            raise RuntimeError("短信浏览器工作进程握手异常")
+        greet_obj = json.loads(str(greet).strip()[len("SMS_WORKER_RESP:"):])
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        raise
+    _SMS_WORKER["proc"] = proc
+    _SMS_WORKER["q"] = q
+    _SMS_WORKER["err"] = err_q
+    _SMS_WORKER["ready"] = False
+    _SMS_WORKER["dry"] = bool(isinstance(greet_obj, dict) and greet_obj.get("dry"))
+    return proc
+
+
+def _sms_worker_call(cmd: dict, timeout: float = 70.0, force_restart: bool = False, dry: bool = False) -> dict:
+    with _SMS_CALL_LOCK:
+        try:
+            if force_restart:
+                _reset_sms_worker()
+            with _SMS_WORKER_PROC_LOCK:
+                proc = _start_sms_worker_locked(dry=dry)
+            payload = dict(cmd)
+            if dry:
+                payload["dry"] = True
+            line = json.dumps(payload, ensure_ascii=False) + "\n"
+            proc.stdin.write(line)
+            proc.stdin.flush()
+
+            deadline = time.time() + timeout
+            q = _SMS_WORKER["q"]
+            while True:
+                rem = deadline - time.time()
+                if rem <= 0:
+                    raise TimeoutError("worker response timeout")
+                try:
+                    msg = q.get(timeout=rem)
+                except Exception as exc:
+                    raise TimeoutError("worker response timeout") from exc
+                if msg is None:
+                    raise RuntimeError("短信浏览器工作进程已退出")
+                s = msg.strip()
+                if s.startswith("SMS_WORKER_RESP:"):
+                    obj = json.loads(s[len("SMS_WORKER_RESP:"):])
+                    if isinstance(obj, dict):
+                        if "dry" in obj:
+                            _SMS_WORKER["dry"] = bool(obj.get("dry"))
+                        if dry and not obj.get("dry"):
+                            raise RuntimeError("worker DRY 模式未生效，已终止以防误发真实请求")
+                        return obj
+        except Exception:
+            _reset_sms_worker()
+            raise
+
+
+def _form_dict_to_string(form_dict: dict) -> str:
+    norm = {}
+    for k, v in (form_dict or {}).items():
+        if v is None:
+            continue
+        norm[k] = ("true" if v else "false") if isinstance(v, bool) else str(v)
+    return urllib.parse.urlencode(norm)
+
+
+def _worker_sms_send(mobile: str, form_dict: dict, dry: bool = False) -> dict:
+    return _sms_worker_call(
+        {"cmd": "send", "mobile": mobile, "form_string": _form_dict_to_string(form_dict)},
+        timeout=75.0, dry=dry,
+    )
+
+
+def _worker_sms_login(form_dict: dict, dry: bool = False) -> dict:
+    return _sms_worker_call(
+        {"cmd": "login", "form_string": _form_dict_to_string(form_dict)},
+        timeout=75.0, dry=dry,
+    )
+
+
+def _warm_worker_async() -> None:
+    global _SMS_WARMING
+    try:
+        r = _sms_worker_call({"cmd": "ensure_ready"}, timeout=70.0)
+        if r.get("ok") or r.get("ready"):
+            with _SMS_WORKER_PROC_LOCK:
+                _SMS_WORKER["ready"] = True
+    except Exception:
+        pass
+    finally:
+        with _STATE_LOCK:
+            _SMS_WARMING = False
+
+
+def sms_warm(body: dict) -> tuple[int, dict]:
+    """手机号登录 Tab 打开时后台异步预热浏览器工作进程（立即返回，绝不发送短信）。"""
+    global _SMS_WARMING
+    with _STATE_LOCK:
+        already = bool(_SMS_WORKER.get("proc") is not None and _SMS_WORKER.get("ready"))
+        if not already and not _SMS_WARMING:
+            _SMS_WARMING = True
+            threading.Thread(target=_warm_worker_async, daemon=True).start()
+    return 200, {"ok": True, "warming": not already, "already_warm": already, "message": "后台预热浏览器登录环境中"}
 
 
 def sms_verify(body: dict) -> tuple[int, dict]:
@@ -1342,14 +1541,10 @@ def sms_verify(body: dict) -> tuple[int, dict]:
 
     try:
         mobile = sess["mobile"]
-        csrf = _csrf_from_jar(sess["cj"])
-        _, data, raw_text = _http_call(
-            sess["opener"], "POST", "/passport/web/sms_login/",
-            query={"aid": "497858", "ts": str(int(_now_ts()))},
-            form=build_sms_login_data(mobile, code),
-            csrf=csrf, timeout=20,
-        )
-        cookie = cookies_to_header(sess["cj"])
+        br = _worker_sms_login(build_sms_login_data(mobile, code))
+        data = br.get("data") if isinstance(br.get("data"), dict) else {}
+        raw_text = json.dumps(data, ensure_ascii=False)
+        cookie = str(br.get("cookie_header") or "")
         has_session = dc.cookie_looks_valid(cookie)
         d = data.get("data") if isinstance(data.get("data"), dict) else {}
         msg_top = str(data.get("message") or "")
@@ -1370,6 +1565,8 @@ def sms_verify(body: dict) -> tuple[int, dict]:
         if res.get("ok"):
             with _STATE_LOCK:
                 _SMS_SESSIONS.pop(sid, None)
+            # 登录成功入库后立即回收常驻浏览器，释放内存
+            _reset_sms_worker()
             return 200, {"ok": True, "status": "success", "account": res.get("account"), "message": res.get("message")}
         return 200, {"ok": False, "status": "failed", "error": res.get("error") or "保存账号未通过校验"}
     except Exception as exc:
@@ -1786,15 +1983,18 @@ def account_detail(body: dict) -> tuple[int, dict]:
                         led = dc.load_ledger(dc.today_key())
                         ent = led.get("accounts", {}).get(name)
                         if isinstance(ent, dict):
-                            ent["reward"] = panel.get("today_reward")
+                            # today_reward 是「今日可领面额」而非「已领奖励」，只有官方确认今日已签时才补齐 reward
+                            if panel.get("checked_in_today") and ent.get("reward") is None:
+                                ent["reward"] = panel.get("today_reward")
                             ent["continuous_days"] = panel.get("continuous_days")
                             ent["total_amount"] = panel.get("progress_total")
                             ent["total_days"] = panel.get("total_days")
                             if panel.get("available_total") is not None:
                                 ent["available_total"] = panel.get("available_total")
-                            if panel.get("checked_in_today") and ent.get("status") in ("unchecked", "ready", None):
+                            if panel.get("checked_in_today") and ent.get("status") in ("unchecked", "ready", "no_activity", "risk_fused", "read_failed", None):
                                 ent["status"] = "already"
                                 ent["label_state"] = "already"
+                                ent["terminal"] = True
                             dc.save_ledger(led)
                     except Exception:
                         pass

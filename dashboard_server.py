@@ -67,6 +67,7 @@ _DOUBAO_POST_ROUTES = {
     "/api/doubao/login/qr/poll": "qr_poll",
     "/api/doubao/login/qr/refresh": "qr_refresh",
     "/api/doubao/login/sms/send": "sms_send",
+    "/api/doubao/login/sms/warm": "sms_warm",
     "/api/doubao/login/sms/verify": "sms_verify",
 }
 

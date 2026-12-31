@@ -628,11 +628,11 @@ class SmsFlowTests(BridgeTestCase):
     def test_sms_send_success_rate_limit_and_xor5_wire_body(self):
         calls = []
 
-        def fake_http(opener, method, path, query=None, form=None, csrf="", timeout=20):
-            calls.append((path, form, csrf))
-            return 200, {"message": "success", "data": {}}, '{"message":"success"}'
+        def fake_send(mobile, form_dict):
+            calls.append((mobile, form_dict))
+            return {"http_status": 200, "data": {"message": "success", "data": {}}}
 
-        with mock.patch.object(db, "_http_call", side_effect=fake_http):
+        with mock.patch.object(db, "_worker_sms_send", side_effect=fake_send):
             code, r1 = db.sms_send({"mobile": "13800000000", "label": "短信主号"})
             self.assertEqual(200, code)
             self.assertTrue(r1["ok"])
@@ -643,23 +643,23 @@ class SmsFlowTests(BridgeTestCase):
             self.assertEqual(429, code2)
             self.assertIn("retry_after", r2)
         self.assertEqual(1, len(calls))
-        self.assertIn("/passport/web/send_code/", calls[0][0])
+        self.assertEqual("13800000000", calls[0][0])
         self.assertEqual("34363d3535353535353535", calls[0][1]["mobile"])
         self.assertEqual("3731", calls[0][1]["type"])
-        self.assertEqual("1", str(calls[0][1]["mix_mode"]))
+        self.assertEqual(1, calls[0][1]["mix_mode"])
 
     def test_sms_send_concurrent_inflight_blocked(self):
         gate = threading.Event()
         entered = threading.Event()
         calls = []
 
-        def fake_http(opener, method, path, query=None, form=None, csrf="", timeout=20):
+        def fake_send(mobile, form_dict):
             calls.append(1)
             entered.set()
             gate.wait(timeout=3)
-            return 200, {"message": "error", "data": {"error_code": 999, "description": "稍后重试"}}, "{}"
+            return {"http_status": 200, "data": {"message": "error", "data": {"error_code": 999, "description": "稍后重试"}}}
 
-        with mock.patch.object(db, "_http_call", side_effect=fake_http):
+        with mock.patch.object(db, "_worker_sms_send", side_effect=fake_send):
             out = []
             t = threading.Thread(target=lambda: out.append(db.sms_send({"mobile": "13800138000"})))
             t.start()
@@ -671,42 +671,41 @@ class SmsFlowTests(BridgeTestCase):
         self.assertEqual(1, len(calls))
 
     def test_sms_send_captcha_no_retry_and_hint_to_cookie(self):
-        with mock.patch.object(db, "_http_call", return_value=(
-            200, {"message": "error", "data": {"error_code": 1105, "description": "请完成安全验证", "captcha": "challenge-blob"}}, "{}"
-        )) as http_mock:
+        fake = {"http_status": 200, "data": {"message": "error", "data": {"error_code": 1105, "description": "请完成安全验证", "captcha": "challenge-blob"}}}
+        with mock.patch.object(db, "_worker_sms_send", return_value=fake) as s_mock:
             code, res = db.sms_send({"mobile": "13800000000"})
         self.assertEqual(200, code)
         self.assertFalse(res["ok"])
         self.assertIn("滑块", res["error"])
         self.assertIn("Cookie 导入", res["error"])
-        self.assertEqual(1, http_mock.call_count)  # 绝不自动重试发码！
+        self.assertEqual(1, s_mock.call_count)  # 绝不自动重试发码！
 
     def _seed_sms_session(self, mobile="13800000000"):
-        cj = http.cookiejar.CookieJar()
-        cj.set_cookie(make_cookie("passport_csrf_token", "csrf-sms"))
-        opener = FakeOpener(cj, lambda u, b, c: FakeResp({}))
         sid = "f" * 32
         with db._STATE_LOCK:
             db._SMS_SESSIONS[sid] = {
                 "created": time.time(), "mobile": mobile, "label": "", "force": False,
-                "cj": cj, "opener": opener,
+                "via_worker": True,
             }
-        return sid, cj, opener
+        return sid, None, None
 
     def test_sms_verify_wrong_code_no_account_saved(self):
         sid, cj, opener = self._seed_sms_session()
-        with mock.patch.object(db, "_http_call", return_value=(
-            200, {"message": "error", "data": {"error_code": 1004, "description": "验证码错误"}}, "{}"
-        )):
+        fake_br = {"http_status": 200, "data": {"message": "error", "data": {"error_code": 1004, "description": "验证码错误"}},
+                   "cookie_header": "passport_csrf_token=csrf-sms", "ab_present": True, "ms_present": True}
+        with mock.patch.object(db, "_worker_sms_login", return_value=fake_br) as br_mock:
             code, res = db.sms_verify({"session_id": sid, "code": "123456"})
         self.assertEqual(200, code)
         self.assertFalse(res["ok"])
         self.assertIn("验证码错误", res["error"])
+        self.assertEqual(1, br_mock.call_count)
         self.assertFalse((self.home / "config.json").exists())
 
     def test_sms_verify_success_saves_no_plain_phone_and_dedupes(self):
         sid, cj, opener = self._seed_sms_session(mobile="13800000000")
-        with mock.patch.object(db, "_http_call", side_effect=lambda *a, **kw: self._fake_sms_login_ok(cj, "sess-A")):
+        fake_a = {"http_status": 200, "data": {"message": "success", "data": {}},
+                  "cookie_header": "sessionid=sess-A-good; passport_csrf_token=csrf-sms"}
+        with mock.patch.object(db, "_worker_sms_login", return_value=fake_a):
             code, res = db.sms_verify({"session_id": sid, "code": "123456"})
         self.assertEqual(200, code, res)
         self.assertTrue(res["ok"], res)
@@ -719,7 +718,9 @@ class SmsFlowTests(BridgeTestCase):
 
         # 同手机号再次登录 -> 原地更新 cookie，不新增账号
         sid2, cj2, _ = self._seed_sms_session(mobile="13800000000")
-        with mock.patch.object(db, "_http_call", side_effect=lambda *a, **kw: self._fake_sms_login_ok(cj2, "sess-B")):
+        fake_b = {"http_status": 200, "data": {"message": "success", "data": {}},
+                  "cookie_header": "sessionid=sess-B-good; passport_csrf_token=csrf-sms"}
+        with mock.patch.object(db, "_worker_sms_login", return_value=fake_b):
             code, res2 = db.sms_verify({"session_id": sid2, "code": "123456"})
         self.assertTrue(res2["ok"], res2)
         cfg2 = json.loads((self.home / "config.json").read_text(encoding="utf-8"))
@@ -727,17 +728,134 @@ class SmsFlowTests(BridgeTestCase):
         self.assertEqual(seed1, cfg2["accounts"][0]["seed"])
         self.assertIn("sess-B", cfg2["accounts"][0]["cookie"])
 
-    @staticmethod
-    def _fake_sms_login_ok(cj, session_val):
-        cj.set_cookie(make_cookie("sessionid", session_val + "-good", domain=".doubao.com"))
-        return 200, {"message": "success", "data": {}}, '{"message":"success"}'
-
     def test_sms_verify_bad_code_format_400(self):
         sid, _, _ = self._seed_sms_session()
-        with mock.patch.object(db, "_http_call") as http_mock:
+        with mock.patch.object(db, "_worker_sms_login") as br_mock:
             code, res = db.sms_verify({"session_id": sid, "code": "abc"})
         self.assertEqual(400, code)
-        self.assertFalse(http_mock.called)
+        self.assertFalse(br_mock.called)
+
+    def test_sms_warm_starts_background_thread_once_and_returns_immediately(self):
+        with mock.patch.object(db, "_sms_worker_call", return_value={"ok": True, "ready": True}) as call_mock:
+            db._reset_sms_worker()
+            with db._STATE_LOCK:
+                db._SMS_WARMING = False
+            code, res = db.sms_warm({})
+            self.assertEqual(200, code)
+            self.assertTrue(res["ok"])
+            time.sleep(0.3)
+            self.assertGreaterEqual(call_mock.call_count, 1)
+            cmd_sent = call_mock.call_args[0][0]
+            self.assertEqual("ensure_ready", cmd_sent["cmd"])
+
+    def test_worker_sms_wrappers_send_expected_form_string(self):
+        captured = []
+        def fake_call(cmd, timeout=70.0, force_restart=False, dry=False):
+            captured.append((cmd, dry))
+            return {"ok": True, "http_status": 200, "data": {"message": "success", "data": {}}}
+        with mock.patch.object(db, "_sms_worker_call", side_effect=fake_call):
+            db._worker_sms_send("13800000000", db.build_send_code_data("13800000000", 24))
+            db._worker_sms_login(db.build_sms_login_data("13800000000", "123456"))
+            db._worker_sms_send("13800000000", db.build_send_code_data("13800000000", 24), dry=True)
+        self.assertEqual("send", captured[0][0]["cmd"])
+        self.assertIn("mobile=", captured[0][0]["form_string"])
+        self.assertFalse(captured[0][1])
+        self.assertEqual("login", captured[1][0]["cmd"])
+        self.assertIn("code=", captured[1][0]["form_string"])
+        self.assertFalse(captured[1][1])
+        self.assertTrue(captured[2][1])
+
+    def test_sms_worker_call_dry_refuses_unconfirmed_worker(self):
+        import io
+        import queue
+
+        class DryFakeProc:
+            def __init__(self, worker_dry_in_response):
+                self.stdin = io.StringIO()
+                self.q = queue.Queue()
+                self._worker_dry_in_response = worker_dry_in_response
+                self.killed = False
+
+            def write_cmd(self, line):
+                obj = json.loads(line)
+                self.last_obj = obj
+                self.q.put("SMS_WORKER_RESP:" + json.dumps({"ok": True, "dry": self._worker_dry_in_response}) + "\n")
+
+            def poll(self):
+                return 0 if self.killed else None
+
+            def kill(self):
+                self.killed = True
+
+        for worker_dry, should_ok in ((True, True), (False, False)):
+            fp = DryFakeProc(worker_dry)
+            orig_write = fp.stdin.write
+            def _w(s, fp=fp, orig_write=orig_write):
+                orig_write(s)
+                fp.write_cmd(s)
+                return len(s)
+            fp.stdin.write = _w
+            with mock.patch.object(db, "_start_sms_worker_locked", return_value=fp):
+                with db._SMS_WORKER_PROC_LOCK:
+                    db._SMS_WORKER["proc"] = fp
+                    db._SMS_WORKER["q"] = fp.q
+                try:
+                    if should_ok:
+                        out = db._sms_worker_call({"cmd": "send", "form_string": "x=1"}, timeout=2.0, dry=True)
+                        self.assertTrue(out.get("dry"))
+                        self.assertTrue(fp.last_obj.get("dry"))
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            db._sms_worker_call({"cmd": "send", "form_string": "x=1"}, timeout=2.0, dry=True)
+                        self.assertTrue(fp.killed)
+                finally:
+                    with db._SMS_WORKER_PROC_LOCK:
+                        db._SMS_WORKER["proc"] = None
+                        db._SMS_WORKER["q"] = None
+                        db._SMS_WORKER["dry"] = False
+
+    def test_sms_worker_lock_reentrant_on_initial_start_no_deadlock(self):
+        import io
+        orig_proc = db._SMS_WORKER.get("proc")
+
+        class FakeProc:
+            def __init__(self, args, **kw):
+                self.args = args
+                self.stdin = io.StringIO()
+                self.stderr = io.StringIO("")
+                self.stdout = io.StringIO(
+                    'SMS_WORKER_RESP:{"ok":true,"ready_worker":true}\n'
+                    'SMS_WORKER_RESP:{"http_status":200,"data":{"message":"success"}}\n'
+                    'SMS_WORKER_RESP:{"http_status":200,"data":{"message":"success"}}\n'
+                )
+                self._dead = False
+
+            def poll(self):
+                return 0 if self._dead else None
+
+            def kill(self):
+                self._dead = True
+
+        # ensure start from completely cold (_SMS_WORKER['proc'] is None) to exercise nested lock acquisition
+        with db._SMS_WORKER_PROC_LOCK:
+            p_old = db._SMS_WORKER["proc"]
+            db._SMS_WORKER["proc"] = None
+        try:
+            with mock.patch("os.path.isfile", return_value=True), \
+                 mock.patch("os.path.exists", return_value=False), \
+                 mock.patch.object(db.subprocess, "Popen", FakeProc):
+                out = db._sms_worker_call({"cmd": "ensure_ready"}, timeout=5.0, force_restart=True)
+                self.assertEqual(200, out.get("http_status"))  # 问候包已在启动阶段消费，这里拿到第 1 个业务响应
+                out2 = db._sms_worker_call({"cmd": "send"}, timeout=5.0)
+                self.assertEqual(200, out2.get("http_status"))
+                db._reset_sms_worker()
+        finally:
+            with db._SMS_WORKER_PROC_LOCK:
+                db._SMS_WORKER["proc"] = orig_proc
+                if orig_proc is None:
+                    db._SMS_WORKER["q"] = None
+                    db._SMS_WORKER["ready"] = False
+                    db._SMS_WORKER["dry"] = False
 
 
 class OpsAndHttpIntegrationTests(BridgeTestCase):

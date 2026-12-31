@@ -1882,6 +1882,7 @@
         dbDetail: null,
         dbDetailLoading: false,
         dbDetailLiveLoading: false,
+        dbDetailSeq: 0,
         dbEventFilter: "signin",
         dbTogglingName: "",
         recordsLoading: false,
@@ -2467,7 +2468,11 @@
         if (this.dbDetail && this.dbDetail.row && this.dbDetail.row.name === this.route.dbName) return this.dbDetail.row;
         return (this.dbAccounts || []).find((r) => r.name === this.route.dbName) || null;
       },
-      dbPanel() { return (this.dbDetail && this.dbDetail.panel) || {}; },
+      dbPanel() {
+        // 严格防串号：只有详情数据属于当前正在查看的账号时才返回其 panel，绝不显示上一个号缓存的积分
+        if (this.dbDetail && this.dbDetail.name === this.route.dbName) return this.dbDetail.panel || {};
+        return {};
+      },
       dbAllBucketsSorted() {
         const arr = (this.dbPanel.buckets || []).slice();
         return arr.sort((x, y) => {
@@ -2521,12 +2526,13 @@
       },
       dbMilestones() { return this.dbPanel.milestones || []; },
       dbDetailFilteredEvents() {
-        const evs = (this.dbDetail && this.dbDetail.events) || [];
+        const d = (this.dbDetail && this.dbDetail.name === this.route.dbName) ? this.dbDetail : null;
+        const evs = (d && d.events) || [];
         if (this.dbEventFilter === "all") return evs;
         return evs.filter((e) => e.action !== "check");
       },
       dbDetailCalendar() {
-        return (this.dbDetail && this.dbDetail.calendar) || [];
+        return (this.dbDetail && this.dbDetail.name === this.route.dbName) ? (this.dbDetail.calendar || []) : [];
       },
       dbScheduleTimesText() {
         const ts = this.dbScheduleInput || [];
@@ -2731,11 +2737,7 @@
       "settings.theme"(val) { this.applyTheme(val); this.saveSettings(); this.$nextTick(() => this.paintVisibleCharts()); },
       "route.name"(val) {
         this.navOpen = false;
-        if (val === "doubao") this.loadDoubao(true);
-        if (val === "doubao_account") {
-          this.loadDoubao(true);
-          if (this.route.dbName) this.loadDbDetail(this.route.dbName, false, false);
-        }
+        // 豆包相关加载统一由 applyRoute 触发，这里不再重复调用（避免进入详情时并发打两次慢接口互相覆盖）
         if (val === "records") this.onEnterRecords(this.recordsTab);
         if (val === "settings") this.loadRenewal();
         if (val !== "doubao" && val !== "doubao_account") this.stopDbQrPolling();
@@ -3119,6 +3121,15 @@
         } else if (this.dbQr.status === "pending" || this.dbQr.status === "scanned") {
           this.startDbQrTimers();
         }
+        if (name === "sms") this.warmDbSmsWorker();
+      },
+      warmDbSmsWorker() {
+        if (!this.dbLoginVisible || this.dbLoginTab !== "sms") return;
+        if (this._dbSmsWarmAt && Date.now() - this._dbSmsWarmAt < 120000) return;
+        this._dbSmsWarmAt = Date.now();
+        apiFetch("/api/doubao/login/sms/warm", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", cache: "no-store"
+        }, 10000).catch(() => {});
       },
       switchDbTab(tab) {
         this.dbLoginTab = tab;
@@ -3127,6 +3138,7 @@
         } else if (!this.dbQr.img && this.dbLoginVisible) {
           this.startDbQr();
         }
+        if (tab === "sms") this.warmDbSmsWorker();
       },
       switchDbTabToQr() {
         this.switchDbTab("qr");
@@ -3139,7 +3151,7 @@
         this.stopDbQrPolling();
         this.dbQr.timer = setInterval(() => this.pollDbQr(), 2000);
         this.dbQr.tickTimer = setInterval(() => {
-          if (!this.dbLoginVisible || !this.dbQr.expiresAt) return;
+          if (!this.dbLoginVisible || this.dbLoginTab !== "qr" || !this.dbQr.expiresAt) return;
           if (Date.now() > this.dbQr.expiresAt && this.dbQr.status === "pending" && !this.dbQr.inFlight) {
             if (this.dbQr.autoRefresh < 4) {
               this.dbQr.autoRefresh += 1;
@@ -3209,7 +3221,7 @@
       },
       async pollDbQr() {
         const st = this.dbQr;
-        if (!this.dbLoginVisible || !st.state || st.inFlight) return;
+        if (!this.dbLoginVisible || this.dbLoginTab !== "qr" || !st.state || st.inFlight) return;
         st.inFlight = true;
         try {
           const resp = await apiFetch("/api/doubao/login/qr/poll", {
@@ -3217,7 +3229,7 @@
             body: JSON.stringify({ state: st.state }), cache: "no-store"
           }, 30000);
           const data = await resp.json().catch(() => ({}));
-          if (!this.dbLoginVisible) { st.inFlight = false; return; }
+          if (!this.dbLoginVisible || this.dbLoginTab !== "qr") { st.inFlight = false; return; }
           if (data.ok && (data.status === "pending" || data.status === "scanned")) {
             st.status = data.status;
             st.msg = data.message || "";
@@ -3226,7 +3238,7 @@
             if (data.auto_refreshed || (data.qr && data.expires_in)) {
               st.expiresAt = Date.now() + (Number(data.expires_in) || 60) * 1000;
             }
-            if (!st.timer) st.timer = setInterval(() => this.pollDbQr(), 2000);
+            if (!st.timer && this.dbLoginTab === "qr" && this.dbLoginVisible) st.timer = setInterval(() => this.pollDbQr(), 2000);
           } else if (data.status === "expired" || data.status === "refused") {
             st.status = data.status;
             st.msg = data.message || "二维码已失效，请刷新";
@@ -3265,7 +3277,7 @@
           const resp = await apiFetch("/api/doubao/login/sms/send", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ mobile, label: this.dbLabel, force: this.dbForce }), cache: "no-store"
-          }, 30000);
+          }, 90000);
           const data = await resp.json();
           if (data.ok && data.session_id) {
             this.dbSms.sessionId = data.session_id;
@@ -3306,7 +3318,7 @@
           const resp = await apiFetch("/api/doubao/login/sms/verify", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ session_id: this.dbSms.sessionId, code }), cache: "no-store"
-          }, 45000);
+          }, 90000);
           const data = await resp.json();
           if (data.ok) {
             if (this.dbSms.timer) { clearInterval(this.dbSms.timer); this.dbSms.timer = null; }
@@ -3823,31 +3835,68 @@
       },
       async loadDbDetail(name, refresh, withLoading) {
         if (!name) return;
+        const seq = ++this.dbDetailSeq;
         if (withLoading) this.dbDetailLiveLoading = true;
+        // 切到另一个账号时立即清空旧号详情与旧回执，绝不出现「标题是 B、积分是 A」
+        if (!this.dbDetail || this.dbDetail.name !== name) {
+          this.dbDetail = null;
+          this.dbReceipt = {
+            kind: "muted", badge: "提示",
+            text: "正在加载「" + name + "」的数据（先显示本地最近记录，后台自动拉取最新积分）…",
+            lines: [], time: "", duration: ""
+          };
+        }
         this.dbDetailLoading = true;
+
+        // 第一段：本地数据秒开（local_only=true 不联网，毫秒级返回该账号自己的缓存积分与批次）
+        if (!refresh) {
+          try {
+            const r0 = await apiFetch("/api/doubao/account-detail", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ name, refresh: false, local_only: true }), cache: "no-store"
+            }, 10000);
+            const d0 = await r0.json();
+            if (seq !== this.dbDetailSeq) return;
+            if (d0 && d0.ok && d0.name === name) this.dbDetail = d0;
+          } catch (e) {
+            if (seq !== this.dbDetailSeq) return;
+          }
+        }
+
+        // 第二段：后台拉取官方实时积分（不阻塞首屏；只接受最后一次请求且账号匹配的响应，防乱序覆盖）
         try {
           const resp = await apiFetch("/api/doubao/account-detail", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ name, refresh: !!refresh, local_only: false }), cache: "no-store"
           }, 45000);
           const data = await resp.json();
+          if (seq !== this.dbDetailSeq) return; // 期间用户又点了别的账号或发起新刷新 -> 丢弃过期响应
           if (!data.ok) {
             if (resp.status === 404 && this.route.name === "doubao_account") { this.$message.warning(data.error || "账号不存在"); this.go("doubao"); return; }
             throw new Error(data.error || "加载详情失败");
           }
+          if (data.name !== name) return; // 后端返回与请求不符也直接丢弃
           this.dbDetail = data;
           if (refresh && !data.panel_error) {
             this.dbReceipt = {
               kind: "ok", badge: "已刷新",
-              text: "已拉取最新赠送额度与过期明细：当前可用 " + (data.panel.available_total !== null && data.panel.available_total !== undefined ? data.panel.available_total : "—") + " 点",
+              text: "已拉取「" + name + "」最新赠送额度与过期明细：当前可用 " + (data.panel.available_total !== null && data.panel.available_total !== undefined ? data.panel.available_total : "—") + " 点",
               lines: [], time: new Date().toLocaleTimeString("zh-CN", { hour12: false }), duration: ""
+            };
+          } else if (!refresh && !data.panel_error && this.dbReceipt && String(this.dbReceipt.text || "").indexOf("正在加载「" + name) === 0) {
+            this.dbReceipt = {
+              kind: "muted", badge: "提示",
+              text: "已同步「" + name + "」最新积分与状态（只读查询，未执行签到）。",
+              lines: [], time: "", duration: ""
             };
           }
         } catch (e) {
-          if (withLoading) this.$message.warning("刷新积分失败：" + ((e && e.message) || e));
+          if (seq === this.dbDetailSeq && withLoading) this.$message.warning("刷新积分失败：" + ((e && e.message) || e));
         } finally {
-          this.dbDetailLoading = false;
-          this.dbDetailLiveLoading = false;
+          if (seq === this.dbDetailSeq) {
+            this.dbDetailLoading = false;
+            this.dbDetailLiveLoading = false;
+          }
         }
       },
       quickWbCheckin() {
