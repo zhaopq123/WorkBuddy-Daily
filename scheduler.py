@@ -13,7 +13,7 @@ WorkBuddy 排程：
   07:10-12:50 每 10 分钟  --sign-retry-only（跳过整点全流程）
   每小时 :05 / :25 / :45  --buddy-tick（Buddy 轻量巡检）
 豆包排程：
-  默认 09:05 / 09:35 / 11:05 / 15:05，可在看板「豆包签到」页随时修改（state/doubao/config.json settings.schedule_times），
+  默认 08:00 单时点（2026-12-31 按用户指令改为早 8 点、取消风控熔断），可在看板「豆包签到」页随时修改（state/doubao/config.json settings.schedule_times），
   下一轮 10 秒轮询自动生效；豆包与 WB 令牌池完全独立，设定的时间点严格触发，不做静默丢弃。
 可靠性：
   每轮自动补算上次检查时刻到当前时刻之间跨过的所有分钟（最多回看 10 分钟），防手机休眠/调度卡顿跨分钟漏触发。
@@ -89,12 +89,12 @@ def should_merge_into_full(kind, full_running):
 
 
 def doubao_times():
-    """豆包定时时点（与 doubao_bridge.doubao_slots 同源，默认/失败回退 09:35 单时点）。"""
+    """豆包定时时点（与 doubao_bridge.doubao_slots 同源，默认/失败回退 08:00 单时点）。"""
     try:
         import doubao_bridge
         return tuple((int(h), int(m)) for h, m in doubao_bridge.doubao_slots())
     except Exception:
-        return ((9, 35),)
+        return ((8, 0),)
 
 
 DOUBAO_TIMES = doubao_times()

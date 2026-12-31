@@ -86,31 +86,29 @@ DEFAULT_PC_VERSION = "2.43.6"
 DEFAULT_RUNTIME_VERSION = "3.52.1"
 
 # 终态：当天不再写（既挡自动也挡手动，含 refresh_checked）
+# 2026-12-31 按用户指令「都放开，正常跑」：取消风控熔断，710010702 只记状态不锁当天，
+# 领取失败 / 结果未知也允许下一个排程时点继续尝试。
 TERMINAL_STATES = {
     "claimed",          # 本次领取成功
     "already",          # 今天已签（含幂等返回）
     "no_task",          # 这个账号没有每日签到任务（工作版 / 企业号）
     "auth_expired",     # 登录态失效 710012001
-    "write_failed",     # 领取接口返回其它错误码
-    "write_unknown",    # 领取请求超时 / 非 JSON，结果未知
-    "no_activity",      # 710010702 领取被拒（历史状态名，兼容旧账本）
-    "risk_fused",       # 710010702 触发风控熔断，当天硬停写
 }
-# 风控熔断专用状态集合（用于给出明确的「风控保护已拦截」提示）
-DAY_WRITE_FUSE_STATES = {"no_activity", "risk_fused"}
+# 风控熔断已停用，保留空集合兼容旧调用
+DAY_WRITE_FUSE_STATES = set()
 OK_STATES = {"claimed", "already", "no_task"}
-# 可重试：仅限未发出写请求的只读失败
-RETRYABLE_STATES = {"read_failed"}
+# 可重试：只读失败与写失败均可下一个排程时点再试
+RETRYABLE_STATES = {"read_failed", "write_failed", "write_unknown", "no_activity", "risk_fused"}
 
 STATE_LABELS = {
     "claimed": "已领取",
     "already": "今日已签",
     "no_task": "无签到任务",
     "auth_expired": "登录失效",
-    "no_activity": "风控冷却·今日停写(710010702)",
-    "risk_fused": "风控冷却·今日停写",
-    "write_failed": "领取失败(不重试)",
-    "write_unknown": "领取结果未知(不重试)",
+    "no_activity": "领取被拒(710010702)",
+    "risk_fused": "领取被拒(710010702)",
+    "write_failed": "领取失败(下轮重试)",
+    "write_unknown": "领取结果未知(下轮重试)",
     "read_failed": "查询失败(可重试)",
     "ready": "今日未签",
 }
@@ -1080,13 +1078,13 @@ def describe_result(state: str, info: dict | None = None) -> str:
     if state == "auth_expired":
         return "登录失效 / Cookie 已过期（710012001），请重新登录 www.doubao.com 换 Cookie"
     if state == "no_activity":
-        return "领取被拒（710010702 风控），今日已熔断停写，明日重置后再试"
+        return "领取被拒（710010702），已记录，下一个排程时点继续尝试"
     if state == "risk_fused":
-        return "触发豆包风控（710010702），今日已熔断停写（手动也不重试），明日重置后再试"
+        return "领取被拒（710010702），已记录，下一个排程时点继续尝试"
     if state == "write_failed":
-        return f"领取失败（code {info.get('code')} {info.get('msg', '')}），当天不再重试"
+        return f"领取失败（code {info.get('code')} {info.get('msg', '')}），下一个排程时点继续尝试"
     if state == "write_unknown":
-        return "领取请求异常，结果未知，当天不再重试"
+        return "领取请求异常，结果未知，下一个排程时点继续尝试"
     if state == "read_failed":
         return f"查询失败：{info.get('detail', '')}"
     if state == "detail_error":
@@ -1332,18 +1330,8 @@ def cmd_run(args) -> int:
             ok = False
         elif st == "ready":
             if is_terminal_acct:
-                # 今日账本已为终态（含风控熔断/写失败/结果未知）：即便手动 refresh_checked 也绝不发写请求
+                # 今日账本已为真终态（已领/已签/无任务/登录失效）：即便手动 refresh_checked 也不重复写
                 st_old = str(ent.get("status") or "read_failed")
-                if st_old in DAY_WRITE_FUSE_STATES:
-                    # 兼容旧账本 no_activity：原地归一为 risk_fused 终态，不增加 attempts、不重复刷历史
-                    ent["status"] = "risk_fused"
-                    ent["terminal"] = True
-                    ent["code"] = CODE_NO_ACTIVITY
-                    save_ledger(ledger)
-                    fuse_msg = "今日风控保护中（已记录 710010702），当天自动与手动写请求均熔断停写；本次仅只读核实，未发送签到写请求（明日自动恢复）"
-                    lines.append(f"{name}：{fuse_msg}")
-                    log_ev(name, "risk_fused", fuse_msg)
-                    continue
                 lbl_old = STATE_LABELS.get(st_old, st_old)
                 lines.append(f"{name}：今日已处理过（{lbl_old}），按安全规则不重复发起领取（官方当前显示未签）")
                 log_ev(name, st_old, f"今日已处理过（{lbl_old}），安全规则保护未重复领取",
@@ -1354,7 +1342,7 @@ def cmd_run(args) -> int:
                 log_ev(name, "ready", "今日未签（dry-run 预演未领取）", reward=d.get("reward_amount"),
                        continuous_days=d.get("continuous_days"), total_amount=d.get("total_amount"))
                 continue
-            # ---- 第二步：领取（每个账号每天最多一次；触发风控当天熔断） ----
+            # ---- 第二步：领取（失败只记状态，下一个排程时点继续尝试） ----
             try:
                 r = post_checkin(acct["cookie"], seed, timeout, settings=settings,
                                  expected_uid=str(acct.get("uid") or ""))
@@ -1397,7 +1385,7 @@ def cmd_run(args) -> int:
                 st_rec = "risk_fused"
                 rec(name, st_rec, code=r.get("code") or CODE_NO_ACTIVITY)
                 msg_r = r.get("msg") or ""
-                lines.append(f"{name}：{describe_result('risk_fused')}（返回 {r.get('code') or CODE_NO_ACTIVITY} {msg_r[:40]}；此后当天自动与手动均不再发送写请求）")
+                lines.append(f"{name}：{describe_result('risk_fused')}（返回 {r.get('code') or CODE_NO_ACTIVITY} {msg_r[:40]}）")
                 ok = False
             elif rst == "read_failed":
                 rec(name, "read_failed", detail=r.get("msg", ""))
@@ -1534,7 +1522,7 @@ def cmd_doctor(args) -> int:
 
 CRON_MARK_BEGIN = "# >>> doubao-checkin >>>"
 CRON_MARK_END = "# <<< doubao-checkin <<<"
-CRON_TIMES = ("35 9 * * *",)
+CRON_TIMES = ("0 8 * * *",)
 
 
 def _cron_read() -> str:
@@ -1586,7 +1574,7 @@ def cmd_cron(args) -> int:
         lines.append(f"{spec} cd {d} && mkdir -p logs && {py} doubao_checkin.py run >> {d}/logs/cron.log 2>&1")
     lines.append(CRON_MARK_END)
     _cron_write("\n".join(kept + lines) + "\n")
-    print("已安装 crontab 标记块（每天 09:05 主跑，09:35 / 11:05 / 15:05 补跑，只重试查询失败的账号）：")
+    print("已安装 crontab 标记块（每天 08:00 自动签到）：")
     print("\n".join(lines))
     return 0
 

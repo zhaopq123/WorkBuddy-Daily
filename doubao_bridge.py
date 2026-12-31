@@ -68,16 +68,16 @@ STATUS_LABELS = {
     "already": "今日已签",
     "no_task": "无签到任务",
     "auth_expired": "登录失效",
-    "no_activity": "风控冷却·今日停写(710010702)",
-    "risk_fused": "风控冷却·今日停写",
-    "write_failed": "领取失败(不重试)",
-    "write_unknown": "领取结果未知(不重试)",
+    "no_activity": "领取被拒(710010702)",
+    "risk_fused": "领取被拒(710010702)",
+    "write_failed": "领取失败(下轮重试)",
+    "write_unknown": "领取结果未知(下轮重试)",
     "detail_error": "面板异常(可重试)",
 }
 OK_STATES = ("claimed", "already")
 
 MAX_BODY = 64 * 1024
-DOUBAO_SLOTS_DEFAULT = ((9, 35),)
+DOUBAO_SLOTS_DEFAULT = ((8, 0),)
 _RUN_LOCK = threading.Lock()
 _STATE_LOCK = threading.RLock()
 _DC_CACHE = {}
@@ -562,7 +562,7 @@ def _passport_gen_qr(cj, opener) -> dict:
 # --------------------------------------------------------------------------
 
 def schedule_time_strings() -> list[str]:
-    """返回豆包配置的 HH:MM 时间点字符串列表（默认 09:35 单时点；显式空列表返回 [] 表示暂停）。"""
+    """返回豆包配置的 HH:MM 时间点字符串列表（默认 08:00 单时点；显式空列表返回 [] 表示暂停）。"""
     dc = load_dc()
     settings = {}
     if dc is not None:
@@ -598,7 +598,7 @@ def schedule_time_strings() -> list[str]:
                         slots.append(t)
             except (ValueError, IndexError, TypeError):
                 continue
-    return sorted(slots) if slots else ["09:35"]
+    return sorted(slots) if slots else ["08:00"]
 
 
 def doubao_slots() -> tuple:
@@ -1927,7 +1927,7 @@ ACTION_LABELS = {"manual": "手动签到", "auto": "定时自动", "check": "只
 RESULT_LABELS = {
     "claimed": "签到成功", "already": "今日已签", "ready": "今日未签", "no_task": "无签到任务",
     "auth_expired": "登录失效", "read_failed": "查询失败", "write_failed": "领取失败",
-    "write_unknown": "结果未知", "no_activity": "风控停写", "risk_fused": "风控停写", "detail_error": "面板异常",
+    "write_unknown": "结果未知", "no_activity": "领取被拒", "risk_fused": "领取被拒", "detail_error": "面板异常",
 }
 
 
