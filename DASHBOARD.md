@@ -19,7 +19,7 @@
 - **账号昵称**：账号优先显示 WorkBuddy 登录令牌里的昵称（`nickname` 声明），手机号作为副标识保留（历史记录也会自动补齐昵称）
 - **总览**：账号总数、剩余积分合计、今日签到进度、最高签到连签；账号概览表（等级、积分、今日签到、连签、累计签到、能量、状态）；总积分趋势；下次排程；最近运行
 - **账号详情**：KPI、积分趋势（全部 / 7 天 / 3 天 / 24 小时）、积分套餐进度与到期提醒、签到活动明细、成长任务环形进度与未完成任务、该账号运行记录；显示 Token 到期时间与凭据状态，提供「重新扫码登录」「删除账号」
-- **豆包会话心跳保活**：调官方 CLI 同源 passport 接口 `POST accounts.doubao.com/passport/doubao/security_token_beat/` 续服务端会话活跃期（不改 Cookie 字符串、不领积分）；默认间隔 **144 小时（6 天，设置页可选 1/2/3/6 天，后端支持 2–168h）**；调度每 4 小时在 `:23` 做一次本地到期检查（0 外网），按每号上次成功时间判断是否真发；护栏含单号 10 分钟最小间隔硬闸（含手动与重启）、跨进程非阻塞互斥、失败当轮不重试、限流停本轮并全局冷却 24h、失效/停用号跳过、Server酱 去重告警；设置接口 `POST /api/token-renewal/settings`（`db_beat_enabled` / `db_beat_interval_hours`），手动触发 `POST /api/token-renewal/run` 传 `{"platform":"doubao","force":true}`，CLI `token_renewal.py --run-beat` / `--run-beat-now`
+- **豆包会话心跳保活**：调官方 CLI 同源 passport 接口 `POST accounts.doubao.com/passport/doubao/security_token_beat/` 续服务端会话活跃期（不改 Cookie 字符串、不领积分）；默认间隔 **144 小时（6 天，设置页可选 1/2/3/6 天，后端支持 2–168h）**；调度每 4 小时在 `:23` 做一次本地到期检查（0 外网），按每号上次成功时间判断是否真发；护栏含单号 10 分钟最小间隔硬闸（含手动与重启）、跨进程非阻塞互斥、失败当轮不重试、限流停本轮并全局冷却 24h、失效/停用号跳过（纯本地保护，不做外部推送）；设置接口 `POST /api/token-renewal/settings`（`db_beat_enabled` / `db_beat_interval_hours`），手动触发 `POST /api/token-renewal/run` 传 `{"platform":"doubao","force":true}`，CLI `token_renewal.py --run-beat` / `--run-beat-now`
 - **操作中心**：手动签到、伙伴旅行领积分、刷新 Token 续期、**一键日常**（签到+旅行+全部玩法）、**一键领奖**（连登兑换+礼包补偿+徽章）、**全流程立即执行**、抽奖、盲盒、连签兑换、补签卡、礼包补偿、徽章；可选单个账号或全部账号，实时显示执行状态、输出与失败原因
 - **Buddy 自动巡检**：每小时 :05 / :25 / :45 自动领取到达的旅行礼物积分、开盲盒、重新派出旅行（无需等到整点全流程）
 - **运行记录**：记录按账号展开，支持按账号 / 模式（含手动任务）/ 状态筛选、分页与 **导出 CSV**

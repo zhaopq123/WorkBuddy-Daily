@@ -50,7 +50,6 @@ BEAT_UA = (
 MIN_BEAT_GAP_SECONDS = 600          # 单号任意两次心跳（含手动）最小间隔 10 分钟
 RATE_LIMIT_COOLDOWN_SECONDS = 24 * 3600  # 触发限流后全局冷却 24 小时
 REJECT_BACKOFF_SECONDS = 12 * 3600  # 单号被服务端拒绝后自动心跳退避 12 小时
-ALERT_DEDUP_TRANSPORT_SECONDS = 12 * 3600
 _RATE_LIMIT_BIZ_CODES = (710022002,)
 
 _SETTINGS_LOCK_FILE = "renew_settings.lock"
@@ -644,17 +643,18 @@ def _load_beat_state() -> dict:
 
 
 def _save_beat_state(bstate: dict) -> None:
+    """只保存限流冷却时间 backoff_until（纯本地护栏状态，不做任何外部推送）。"""
     p = _beat_state_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    now_ts = time.time()
-    ats = bstate.get("alert_ts")
-    if isinstance(ats, dict):
-        bstate["alert_ts"] = {k: v for k, v in ats.items() if now_ts - float(v or 0) < 48 * 3600}
+    clean = {}
+    cd = float(bstate.get("backoff_until") or 0)
+    if cd > 0:
+        clean["backoff_until"] = cd
     fd, tmp_name = tempfile.mkstemp(prefix=".beat-state-", suffix=".tmp", dir=str(p.parent))
     try:
         os.chmod(tmp_name, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(bstate, fh, ensure_ascii=False, indent=2)
+            json.dump(clean, fh, ensure_ascii=False, indent=2)
         os.replace(tmp_name, str(p))
     finally:
         if os.path.exists(tmp_name):
@@ -662,35 +662,6 @@ def _save_beat_state(bstate: dict) -> None:
                 os.unlink(tmp_name)
             except OSError:
                 pass
-
-
-def _serverchan_raw(key: str, title: str, desp: str) -> None:
-    data = urllib.parse.urlencode({"title": title[:32], "desp": desp}).encode("utf-8")
-    req = urllib.request.Request(f"https://sctapi.ftqq.com/{key}.send", data=data)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(req, timeout=10) as resp:
-        resp.read()
-
-
-def _push_wechat(cfg: dict, title: str, desp: str) -> bool:
-    settings = (cfg or {}).get("settings") or {}
-    key = str(settings.get("serverchan_key") or os.environ.get("SERVERCHAN_SENDKEY") or "").strip()
-    if not key:
-        return False
-    try:
-        _serverchan_raw(key, title, desp)
-        return True
-    except Exception:
-        return False
-
-
-def _should_alert(bstate: dict, key: str, min_interval: float, now_ts: float) -> bool:
-    m = bstate.setdefault("alert_ts", {})
-    last = float(m.get(key) or 0)
-    if last and now_ts - last < min_interval:
-        return False
-    m[key] = now_ts
-    return True
 
 
 def _iso_to_ts(val) -> float:
@@ -866,54 +837,21 @@ def run_doubao_heartbeat(force: bool = False, source: str = "auto", jitter_max: 
             results.append({"name": name, "ok": ok, "kind": kind, "msg": msg_txt, "http_status": r.get("http_status", 0)})
 
             if kind == "rate_limited":
+                # 纯本地保护动作：记录全局 24h 冷却（不做任何外部推送）
                 bstate["backoff_until"] = now_round + RATE_LIMIT_COOLDOWN_SECONDS
                 bstate_dirty = True
                 fields["beat_next_allowed_at"] = datetime.fromtimestamp(now_round + RATE_LIMIT_COOLDOWN_SECONDS, TZ8).isoformat(timespec="seconds")
                 updates[ktuple] = fields
                 rate_limited_hit = name
-                if _should_alert(bstate, "rate_limit", RATE_LIMIT_COOLDOWN_SECONDS, now_round):
-                    bstate_dirty = True
-                    _push_wechat(
-                        cfg,
-                        "豆包心跳触发限流保护",
-                        f"账号「{name}」心跳返回限流信号（{msg_txt}）。\n\n"
-                        f"已立即停发本轮剩余账号，并全局退避 24 小时不再发自动心跳（至 {_fmt_dt(bstate['backoff_until'])}）。\n"
-                        "这是防封护栏自动动作，无需反复点击重试。",
-                    )
                 break  # 立即停本轮后续账号，绝不继续打
 
             if kind == "beat_rejected":
+                # 纯本地退避：该号 12h 内自动心跳跳过（不做任何外部推送）
                 next_allowed = now_round + REJECT_BACKOFF_SECONDS
                 fields["beat_next_allowed_at"] = datetime.fromtimestamp(next_allowed, TZ8).isoformat(timespec="seconds")
-                if _should_alert(bstate, "rej:" + name, REJECT_BACKOFF_SECONDS, now_round):
-                    bstate_dirty = True
-                    _push_wechat(
-                        cfg,
-                        "豆包心跳未通过提醒",
-                        f"账号「{name}」心跳被服务端拒绝（{msg_txt}）。\n\n"
-                        "这常见于登录态已失效，也可能是上游临时拒绝。自动心跳已对该号退避 12 小时，不会反复空打。\n"
-                        "请到 AI 签到台对该号做一次「刷新积分与状态（只读）」核实；若提示登录失效（710012001），扫码或短信重登即可。",
-                    )
             updates[ktuple] = fields
 
-        # 整轮网络/HTTP 全挂（非鉴权拒绝）连续轮次统计：防手机断网导致静默失效（IHUI 6 天无人知教训）
         attempted = len(results)
-        transport_fails = sum(1 for r in results if r["kind"] in ("transport_error", "http_error"))
-        if attempted > 0 and transport_fails == attempted and rate_limited_hit is None:
-            bstate["transport_fail_rounds"] = int(bstate.get("transport_fail_rounds") or 0) + 1
-        else:
-            bstate["transport_fail_rounds"] = 0
-        bstate_dirty = True
-        now_for_alert = time.time()
-        if int(bstate.get("transport_fail_rounds") or 0) >= 3:
-            if _should_alert(bstate, "transport", ALERT_DEDUP_TRANSPORT_SECONDS, now_for_alert):
-                _push_wechat(
-                    cfg,
-                    "豆包心跳连续失败告警",
-                    f"豆包会话心跳已连续 {bstate['transport_fail_rounds']} 轮全部网络/HTTP 失败。\n\n"
-                    "这不是账号失效判定，多为手机网络/DNS/出口连通性问题；但持续不通会导致会话无法保活。\n"
-                    "请检查 vivo 网络后，在签到台手动点一次「立即心跳保活」验证。恢复成功后连续计数自动清零。",
-                )
 
         # 一把 config 锁内原子合并写回，绝不覆盖并发改备注/开关/签到回写
         def _apply(cfg_to_upd):

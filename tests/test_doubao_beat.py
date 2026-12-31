@@ -113,7 +113,7 @@ class DoubaoBeatTests(unittest.TestCase):
             self._acct("C"),
             self._acct("Dead", last_state="auth_expired"),
             self._acct("Off", enabled=False),
-        ], settings={"serverchan_key": "testkey"})
+        ])
         calls = []
         sleeps = []
 
@@ -121,8 +121,7 @@ class DoubaoBeatTests(unittest.TestCase):
             calls.append(a["name"])
             return {"ok": True, "kind": "ok", "message": "success", "http_status": 200}
 
-        with mock.patch.object(tr, "_push_wechat", return_value=True) as push:
-            res = tr.run_doubao_heartbeat(force=False, source="auto", sleep_fn=lambda s: sleeps.append(s), beat_fn=fake_beat)
+        res = tr.run_doubao_heartbeat(force=False, source="auto", sleep_fn=lambda s: sleeps.append(s), beat_fn=fake_beat)
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["attempted"], 3)
         self.assertEqual(res["succeeded"], 3)
@@ -130,7 +129,6 @@ class DoubaoBeatTests(unittest.TestCase):
         self.assertEqual(len(sleeps), 2)
         for s in sleeps:
             self.assertTrue(20.0 <= s <= 60.0, s)
-        push.assert_not_called()
 
         saved = self._read_cfg()["accounts"]
         for item in saved[:3]:
@@ -165,23 +163,25 @@ class DoubaoBeatTests(unittest.TestCase):
             calls.append(a["name"])
             return {"ok": False, "kind": "rate_limited", "message": "HTTP 429 请求过于频繁", "http_status": 429}
 
-        with mock.patch.object(tr, "_push_wechat", return_value=True) as push:
-            res = tr.run_doubao_heartbeat(force=False, source="auto", sleep_fn=lambda s: None, beat_fn=fake_beat)
-            self.assertEqual(calls, ["A"], "限流必须立即停本轮后续账号")
-            self.assertFalse(res["ok"])
-            self.assertEqual(push.call_count, 1)
+        res = tr.run_doubao_heartbeat(force=False, source="auto", sleep_fn=lambda s: None, beat_fn=fake_beat)
+        self.assertEqual(calls, ["A"], "限流必须立即停本轮后续账号")
+        self.assertFalse(res["ok"])
 
-            # 手动 force 也不允许绕过 24h 限流冷却
-            res2 = tr.run_doubao_heartbeat(force=True, source="manual", sleep_fn=lambda s: None, beat_fn=fake_beat)
-            self.assertFalse(res2["executed"])
-            self.assertTrue(res2.get("cooldown"))
-            self.assertEqual(calls, ["A"])
-            self.assertEqual(push.call_count, 1, "冷却期不得重复推送刷屏")
+        # 手动 force 也不允许绕过 24h 限流冷却（纯本地护栏保留）
+        res2 = tr.run_doubao_heartbeat(force=True, source="manual", sleep_fn=lambda s: None, beat_fn=fake_beat)
+        self.assertFalse(res2["executed"])
+        self.assertTrue(res2.get("cooldown"))
+        self.assertEqual(calls, ["A"])
 
         st = json.loads((self.wb_state / "doubao_beat_state.json").read_text(encoding="utf-8"))
         self.assertGreater(st["backoff_until"], tr.time.time() + 23 * 3600)
+        self.assertNotIn("alert_ts", st)
+        # 看板 summary 仍能看到冷却提示
+        s = tr.summary()
+        self.assertIsNotNone(s["beat_cooldown_until"])
+        self.assertTrue(s["beat_cooldown_text"])
 
-    def test_rejected_backoff_and_alert_dedup(self):
+    def test_rejected_backoff_without_push(self):
         self._write_cfg([self._acct("A"), self._acct("B")])
 
         def fake_beat(cookie, a, timeout):
@@ -189,11 +189,9 @@ class DoubaoBeatTests(unittest.TestCase):
                 return {"ok": False, "kind": "beat_rejected", "message": "服务端返回 error", "http_status": 200}
             return {"ok": True, "kind": "ok", "message": "success", "http_status": 200}
 
-        with mock.patch.object(tr, "_push_wechat", return_value=True) as push:
-            res = tr.run_doubao_heartbeat(force=False, source="auto", sleep_fn=lambda s: None, beat_fn=fake_beat)
-            self.assertFalse(res["ok"])
-            self.assertEqual(res["succeeded"], 1)
-            self.assertEqual(push.call_count, 1)
+        res = tr.run_doubao_heartbeat(force=False, source="auto", sleep_fn=lambda s: None, beat_fn=fake_beat)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["succeeded"], 1)
 
         saved = {a["name"]: a for a in self._read_cfg()["accounts"]}
         self.assertFalse(saved["A"]["last_beat_ok"])
@@ -201,36 +199,33 @@ class DoubaoBeatTests(unittest.TestCase):
         self.assertTrue(saved["A"]["beat_next_allowed_at"])
         self.assertTrue(saved["B"]["last_beat_ok"])
 
-        # 模拟 20 分钟后进入下一轮自动检查：A 仍在 12h 拒绝退避期被跳过，B 在 4h 间隔内也已新鲜被跳过
+        # 模拟 20 分钟后进入下一轮自动检查：A 仍在 12h 拒绝退避期被跳过，B 在 6 天间隔内也已新鲜被跳过
         cfg = self._read_cfg()
         for item in cfg["accounts"]:
             item["last_beat_at"] = (tr.beijing_now() - tr.timedelta(minutes=20)).isoformat(timespec="seconds")
         self._write_cfg(cfg["accounts"])
-        with mock.patch.object(tr, "_push_wechat", return_value=True) as push2:
-            res2 = tr.run_doubao_heartbeat(force=False, source="auto", sleep_fn=lambda s: None, beat_fn=fake_beat)
-            self.assertFalse(res2["executed"])
-            self.assertEqual(push2.call_count, 0)
+        res2 = tr.run_doubao_heartbeat(force=False, source="auto", sleep_fn=lambda s: None, beat_fn=fake_beat)
+        self.assertFalse(res2["executed"])
 
-    def test_transport_failure_streak_alerts_after_3_rounds_and_resets(self):
+    def test_transport_failure_recovers_and_no_push_code_exists(self):
         self._write_cfg([self._acct("A")])
 
         def fail_beat(cookie, a, timeout):
             return {"ok": False, "kind": "transport_error", "message": "网络异常（TimeoutError）", "http_status": 0}
 
-        with mock.patch.object(tr, "_push_wechat", return_value=True) as push:
-            for rnd in (1, 2, 3, 4):
-                cfg = self._read_cfg()
-                cfg["accounts"][0]["last_beat_at"] = (tr.beijing_now() - tr.timedelta(minutes=30)).isoformat(timespec="seconds")
-                self._write_cfg(cfg["accounts"])
-                tr.run_doubao_heartbeat(force=False, source="auto", sleep_fn=lambda s: None, beat_fn=fail_beat)
-                if rnd < 3:
-                    self.assertEqual(push.call_count, 0, f"第 {rnd} 轮不应告警")
-                else:
-                    self.assertEqual(push.call_count, 1, f"第 {rnd} 轮应告警且 12h 去重只推 1 次")
+        for rnd in (1, 2, 3):
+            cfg = self._read_cfg()
+            cfg["accounts"][0]["last_beat_at"] = (tr.beijing_now() - tr.timedelta(minutes=30)).isoformat(timespec="seconds")
+            self._write_cfg(cfg["accounts"])
+            r = tr.run_doubao_heartbeat(force=False, source="auto", sleep_fn=lambda s: None, beat_fn=fail_beat)
+            self.assertEqual(r["attempted"], 1)
+            self.assertFalse(r["ok"])
 
-        # 恢复一轮成功后计数清零（验证 state）
-        st = json.loads((self.wb_state / "doubao_beat_state.json").read_text(encoding="utf-8"))
-        self.assertGreaterEqual(st["transport_fail_rounds"], 4)
+        saved = self._read_cfg()["accounts"][0]
+        self.assertIs(saved["last_beat_ok"], False)
+        self.assertGreaterEqual(saved["beat_fail_streak"], 3)
+
+        # 恢复一轮成功后连续失败计数清零
         cfg = self._read_cfg()
         cfg["accounts"][0]["last_beat_at"] = (tr.beijing_now() - tr.timedelta(minutes=30)).isoformat(timespec="seconds")
         self._write_cfg(cfg["accounts"])
@@ -238,8 +233,15 @@ class DoubaoBeatTests(unittest.TestCase):
             force=False, source="auto", sleep_fn=lambda s: None,
             beat_fn=lambda c, a, t: {"ok": True, "kind": "ok", "message": "success", "http_status": 200},
         )
-        st2 = json.loads((self.wb_state / "doubao_beat_state.json").read_text(encoding="utf-8"))
-        self.assertEqual(st2["transport_fail_rounds"], 0)
+        self.assertEqual(self._read_cfg()["accounts"][0]["beat_fail_streak"], 0)
+
+        # 硬性断言：心跳模块里不再存在任何 Server酱/微信推送函数或域名
+        self.assertFalse(hasattr(tr, "_push_wechat"))
+        self.assertFalse(hasattr(tr, "_serverchan_raw"))
+        self.assertFalse(hasattr(tr, "_should_alert"))
+        src_text = Path(tr.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("sctapi.ftqq.com", src_text)
+        self.assertNotIn("SERVERCHAN_SENDKEY", src_text)
 
     def test_48h_interval_freshness_and_due(self):
         tr.save_settings({"db_beat_interval_hours": 48})
