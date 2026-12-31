@@ -700,7 +700,58 @@ def last_at_max(ent: dict) -> str:
     return str((ent or {}).get("last_at") or "")
 
 
+_PREWARM_LOCK = threading.Lock()
+_PREWARM_STATE = {"last_at": 0.0, "running": False}
+
+
+def _maybe_prewarm_async() -> None:
+    """用户查看豆包页面时后台预热未签账号的浏览器签名环境（只读准备，绝不发写请求；测试隔离环境自动跳过）。"""
+    try:
+        if os.environ.get("DOUBAO_CHECKIN_HOME", "").strip():
+            return
+        if doubao_script().name != "doubao_core.py":
+            return
+        if _RUN_LOCK.locked():
+            return
+        now_ts = time.time()
+        with _PREWARM_LOCK:
+            if _PREWARM_STATE["running"] or now_ts - _PREWARM_STATE["last_at"] < 90:
+                return
+            _PREWARM_STATE["last_at"] = now_ts
+            _PREWARM_STATE["running"] = True
+
+        def _job():
+            try:
+                dc = load_dc()
+                if dc is None or not hasattr(dc, "warm_sign_accounts"):
+                    return
+                cfg = dc.load_config()
+                led = dc.load_ledger(dc.today_key())
+                terms = set(getattr(dc, "TERMINAL_STATES", ()))
+                cands = []
+                for a in cfg.get("accounts") or []:
+                    if a.get("enabled") is False:
+                        continue
+                    ent = (led.get("accounts") or {}).get(str(a.get("name") or "")) or {}
+                    if str(ent.get("status") or "") in terms:
+                        continue
+                    cands.append(a)
+                if cands:
+                    dc.warm_sign_accounts(cands[:2], {"browser_sign_worker_enabled": True}, timeout_each=75.0)
+            except Exception:
+                pass
+            finally:
+                with _PREWARM_LOCK:
+                    _PREWARM_STATE["running"] = False
+
+        threading.Thread(target=_job, daemon=True).start()
+    except Exception:
+        with _PREWARM_LOCK:
+            _PREWARM_STATE["running"] = False
+
+
 def build_overview() -> dict:
+    _maybe_prewarm_async()
     """豆包页完整数据：本地账本状态 + 7 天历史 + 下次排程（纯本地读）。"""
     dc = load_dc()
     if dc is None:
@@ -1680,13 +1731,13 @@ def live_check(body: dict) -> tuple[int, dict]:
     timeout = float((cfg.get("settings") or {}).get("timeout_seconds", getattr(dc, "TIMEOUT_DEFAULT", 20)))
     out = []
     meta_updates = {}
-    for i, a in enumerate(accounts):
-        if i:
-            time.sleep(0.3)
+    panel_cache = {}
+    events_to_append = []
+
+    def _probe_one(i, a):
         name = str(a.get("name") or "")
         if a.get("enabled") is False:
-            out.append({"name": name, "state": "disabled", "label": "已停用"})
-            continue
+            return i, {"name": name, "state": "disabled", "label": "已停用"}, None, None, None
         try:
             d = dc.query_detail(a.get("cookie", ""), dc.seed_for(a), timeout)
             new_ck = ""
@@ -1696,44 +1747,58 @@ def live_check(body: dict) -> tuple[int, dict]:
                 except Exception:
                     new_ck = ""
         except dc.ApiError as exc:
-            out.append({"name": name, "state": "read_failed", "label": "查询失败", "msg": sanitize(str(exc))[:120]})
-            continue
+            return i, {"name": name, "state": "read_failed", "label": "查询失败", "msg": sanitize(str(exc))[:120]}, None, None, None
         st = d.get("state", "?")
         item = {"name": name, "state": st, "label": STATUS_LABELS.get(st, st)}
+        qb = None
         if st in ("ready", "already"):
             item.update({
                 "continuous_days": d.get("continuous_days", 0),
                 "total_amount": d.get("total_amount", 0),
                 "reward_amount": d.get("reward_amount", 0),
             })
+            if hasattr(dc, "query_quota_balance"):
+                try:
+                    qb = dc.query_quota_balance(new_ck or a.get("cookie", ""), dc.seed_for(a), 8)
+                except Exception:
+                    qb = None
         else:
             item["msg"] = str(d.get("msg") or "")[:80]
-        meta_updates[name] = (st, new_ck, d, a.get("cookie", ""), a.get("seed", ""))
-        out.append(item)
-        if hasattr(dc, "append_event"):
-            dc.append_event({
-                "name": name, "action": "check", "result": st,
-                "reward": d.get("reward_amount") if st in ("ready", "already") else None,
-                "reward_gained": 0,
-                "continuous_days": d.get("continuous_days"),
-                "total_amount": d.get("total_amount"),
-                "msg": f"只读查询：{item.get('label')}" + (f"，今日奖励 {d.get('reward_amount')}，连签 {d.get('continuous_days')} 天" if st in ("ready", "already") else ""),
-            })
+        meta_tup = (st, new_ck, d, a.get("cookie", ""), a.get("seed", ""))
+        ev = {
+            "name": name, "action": "check", "result": st,
+            "reward": d.get("reward_amount") if st in ("ready", "already") else None,
+            "reward_gained": 0,
+            "continuous_days": d.get("continuous_days"),
+            "total_amount": d.get("total_amount"),
+            "msg": f"只读查询：{item.get('label')}" + (f"，今日奖励 {d.get('reward_amount')}，连签 {d.get('continuous_days')} 天" if st in ("ready", "already") else ""),
+        }
+        return i, item, meta_tup, qb, ev
+
+    if accounts:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(4, len(accounts))) as pool:
+            results = list(pool.map(lambda ia: _probe_one(ia[0], ia[1]), enumerate(accounts)))
+        results.sort(key=lambda r: r[0])
+        for _, item, meta_tup, qb, ev in results:
+            out.append(item)
+            nm = item["name"]
+            if meta_tup is not None:
+                meta_updates[nm] = meta_tup
+                if qb is not None:
+                    panel_cache[nm] = qb
+            if ev is not None:
+                events_to_append.append(ev)
+    if events_to_append and hasattr(dc, "append_event"):
+        for ev in events_to_append:
+            try:
+                dc.append_event(ev)
+            except Exception:
+                pass
 
     # 回写活性状态与上游续期 Cookie（若有），使「登录失效」标记与续期持久生效
     if meta_updates and hasattr(dc, "save_config"):
         exp_map = {}
-        panel_cache = {}
-        for nm, tup in list(meta_updates.items()):
-            st_v, new_ck, d, old_ck, seed_v = tup
-            # 查一次可用赠送额度并入缓存，使「当前可用额度」列实时准确
-            if st_v in ("ready", "already") and hasattr(dc, "query_quota_balance"):
-                try:
-                    ck_now = new_ck or old_ck
-                    qb = dc.query_quota_balance(ck_now, seed_v, 12)
-                    panel_cache[nm] = qb
-                except Exception:
-                    pass
         try:
             with _config_file_lock(Path(dc.home_dir())):
                 latest = dc.load_config()
@@ -1924,6 +1989,22 @@ def save_schedule(body: dict) -> tuple[int, dict]:
 
 
 ACTION_LABELS = {"manual": "手动签到", "auto": "定时自动", "check": "只读查询", "legacy": "历史记录"}
+
+
+def _is_readonly_intercept(ev: dict) -> bool:
+    if str(ev.get("result") or "") not in ("risk_fused", "no_activity"):
+        return False
+    msg = str(ev.get("msg") or "")
+    return ("未发送签到写请求" in msg) or ("未发送领取请求" in msg)
+
+
+def _enrich_event_labels(events: list) -> list:
+    for e in events or []:
+        e["action_label"] = ACTION_LABELS.get(str(e.get("action") or ""), str(e.get("action") or ""))
+        ro = _is_readonly_intercept(e)
+        e["no_write_sent"] = bool(ro)
+        e["result_label"] = "未发请求·仅核实" if ro else RESULT_LABELS.get(str(e.get("result") or ""), str(e.get("result") or ""))
+    return events
 RESULT_LABELS = {
     "claimed": "签到成功", "already": "今日已签", "ready": "今日未签", "no_task": "无签到任务",
     "auth_expired": "登录失效", "read_failed": "查询失败", "write_failed": "领取失败",
@@ -2027,9 +2108,7 @@ def account_detail(body: dict) -> tuple[int, dict]:
 
     # 签到明细流水 + 中文标签
     events = dc.read_events(days=30, name=name, limit=100) if hasattr(dc, "read_events") else []
-    for e in events:
-        e["action_label"] = ACTION_LABELS.get(str(e.get("action") or ""), str(e.get("action") or ""))
-        e["result_label"] = RESULT_LABELS.get(str(e.get("result") or ""), str(e.get("result") or ""))
+    _enrich_event_labels(events)
 
     # 该账号近 30 天日历
     cal_out = []
@@ -2068,9 +2147,7 @@ def list_events(body: dict) -> tuple[int, dict]:
     limit = max(1, min(int(body.get("limit") or 100), 300))
     name = str(body.get("name") or "").strip() or None
     events = dc.read_events(days=30, name=name, limit=limit) if hasattr(dc, "read_events") else []
-    for e in events:
-        e["action_label"] = ACTION_LABELS.get(str(e.get("action") or ""), str(e.get("action") or ""))
-        e["result_label"] = RESULT_LABELS.get(str(e.get("result") or ""), str(e.get("result") or ""))
+    _enrich_event_labels(events)
     return 200, {"ok": True, "events": events}
 
 

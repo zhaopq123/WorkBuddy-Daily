@@ -54,7 +54,7 @@ CODE_OK = 0
 CODE_LOGIN_INVALID = 710012001
 CODE_NO_ACTIVITY = 710010702
 TIMEOUT_DEFAULT = 20.0
-INTERVAL_DEFAULT = 10.0
+INTERVAL_DEFAULT = 3.0
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -793,8 +793,10 @@ def _proot_rootfs_tmp() -> str | None:
     return None
 
 
-def _run_browser_signer(cookie: str, expected_uid: str = "", settings: dict | None = None,
-                        timeout: float = TIMEOUT_DEFAULT, intercept_mode: str = "") -> tuple[dict | None, bool]:
+def _run_browser_signer_cold(cookie: str, expected_uid: str = "", settings: dict | None = None,
+                             timeout: float = TIMEOUT_DEFAULT, intercept_mode: str = "") -> tuple[dict | None, bool]:
+    if "unittest" in sys.modules and os.environ.get("DB_ALLOW_REAL_BROWSER_IN_TEST") != "1":
+        raise ApiError("单测环境默认禁用真实浏览器（0 写请求）")
     """在 vivo proot Ubuntu 内调用真 Chrome 浏览器签到脚本 doubao_browser_sign.mjs。
     返回 (result_dict_or_None, write_dispatched)。Cookie 经 proot /tmp 下 0600 临时文件传递，用完即删。
     """
@@ -861,6 +863,253 @@ def _run_browser_signer(cookie: str, expected_uid: str = "", settings: dict | No
                 os.unlink(p)
             except OSError:
                 pass
+
+
+# --------------------------------------------------------------------------
+# 常驻预热浏览器 Worker 客户端（复用 Chrome 与预热页面，消除每次冷启动开销）
+# 安全：请求超时但可能已发出写请求时绝不自动回退重发（保守返回 write_unknown）；
+#       仅连接未建立（请求根本没到 Worker）时才允许回退冷启动脚本。
+# --------------------------------------------------------------------------
+
+class _WorkerUnavailable(Exception):
+    pass
+
+
+def _sign_worker_script() -> Path:
+    return Path(os.environ.get("DOUBAO_SIGN_WORKER_MJS") or (Path(__file__).resolve().parent / "doubao_sign_worker.mjs"))
+
+
+def _sign_worker_state_path() -> Path:
+    return home_dir() / "sign_worker.json"
+
+
+def _sign_worker_http(port: int, token: str, method: str, path: str, payload: dict | None = None, timeout: float = 5.0) -> dict:
+    data = None
+    headers = {"Authorization": "Bearer " + token}
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(f"http://127.0.0.1:{int(port)}{path}", data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", "replace")
+    obj = json.loads(raw or "{}")
+    if not isinstance(obj, dict):
+        raise ValueError("worker response is not an object")
+    return obj
+
+
+def _worker_probe(meta: dict) -> bool:
+    try:
+        h = _sign_worker_http(int(meta.get("port") or 0), str(meta.get("token") or ""), "GET", "/health", timeout=2.0)
+        return bool(h.get("ok"))
+    except Exception:
+        return False
+
+
+def _ensure_sign_worker(settings: dict | None = None) -> dict:
+    import secrets
+    settings = settings or {}
+    if "unittest" in sys.modules and os.environ.get("DB_ALLOW_REAL_BROWSER_IN_TEST") != "1":
+        raise _WorkerUnavailable("unittest 环境禁用真实浏览器 worker")
+    if settings.get("browser_sign_worker_enabled", True) is False:
+        raise _WorkerUnavailable("worker disabled by settings")
+    script_path = _sign_worker_script()
+    if not script_path.is_file() or not os.path.isfile(PROOT_DISTRO_BIN):
+        raise _WorkerUnavailable("worker script or proot-distro missing")
+    st = script_path.stat().st_mtime_ns
+    sf = _sign_worker_state_path()
+    old_meta = None
+    try:
+        m = json.loads(sf.read_text(encoding="utf-8"))
+        if isinstance(m, dict):
+            old_meta = m
+            if int(m.get("script_mtime") or 0) == st and m.get("port") and m.get("token") and _worker_probe(m):
+                return m
+    except Exception:
+        pass
+
+    lock_path = home_dir() / "logs" / "sign_worker_start.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    import fcntl
+    with open(lock_path, "a+") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            try:
+                m = json.loads(sf.read_text(encoding="utf-8"))
+                if isinstance(m, dict) and int(m.get("script_mtime") or 0) == st and _worker_probe(m):
+                    return m
+            except Exception:
+                pass
+
+            if old_meta and int(old_meta.get("script_mtime") or 0) != st and old_meta.get("port") and old_meta.get("token"):
+                try:
+                    _sign_worker_http(int(old_meta["port"]), str(old_meta["token"]), "POST", "/shutdown", {}, timeout=2.0)
+                except Exception:
+                    pass
+
+            rootfs_tmp = _proot_rootfs_tmp()
+            if not rootfs_tmp:
+                raise _WorkerUnavailable("proot rootfs tmp missing")
+            token = secrets.token_hex(24)
+            tag = secrets.token_hex(6)
+            idle_ms = int(float(settings.get("browser_sign_worker_idle_seconds") or 600) * 1000)
+            idle_ms = max(60000, min(3600000, idle_ms))
+
+            fd_t, tok_host = tempfile.mkstemp(prefix=".dbsign-wtok-", suffix=".json", dir=rootfs_tmp)
+            os.chmod(tok_host, 0o600)
+            with os.fdopen(fd_t, "w", encoding="utf-8") as fh:
+                json.dump({"token": token}, fh)
+            tok_proot = "/tmp/" + os.path.basename(tok_host)
+
+            log_p = home_dir() / "logs" / "sign_worker.log"
+            try:
+                if log_p.exists() and log_p.stat().st_size > 2 * 1024 * 1024:
+                    os.truncate(log_p, 0)
+            except OSError:
+                pass
+            lfh = open(log_p, "ab")
+            try:
+                proc = subprocess.Popen(
+                    [PROOT_DISTRO_BIN, "login", "ubuntu", "--", "/usr/local/bin/node", str(script_path),
+                     "--config-file", tok_proot, "--idle-ms", str(idle_ms), "--tag", tag],
+                    stdin=subprocess.DEVNULL, stdout=lfh, stderr=subprocess.STDOUT,
+                    start_new_session=True, close_fds=True,
+                )
+            finally:
+                lfh.close()
+
+            port = None
+            deadline = time.time() + 22.0
+            while time.time() < deadline:
+                try:
+                    for line in log_p.read_text(encoding="utf-8", errors="replace").splitlines()[-60:]:
+                        if line.startswith("SIGN_WORKER_READY:") and tag in line:
+                            obj = json.loads(line[len("SIGN_WORKER_READY:"):])
+                            if obj.get("tag") == tag and int(obj.get("port") or 0) > 0:
+                                port = int(obj["port"])
+                                break
+                except Exception:
+                    pass
+                if port:
+                    break
+                time.sleep(0.25)
+
+            try:
+                if os.path.exists(tok_host):
+                    os.unlink(tok_host)
+            except OSError:
+                pass
+
+            meta = {"port": port, "token": token, "tag": tag, "script_mtime": st}
+            if not port or not _worker_probe(meta):
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                raise _WorkerUnavailable("worker 启动握手超时")
+            tmp_meta = sf.with_suffix(".json.tmp")
+            tmp_meta.write_text(json.dumps(meta), encoding="utf-8")
+            os.chmod(tmp_meta, 0o600)
+            os.replace(tmp_meta, sf)
+            return meta
+        finally:
+            try:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+            except Exception:
+                pass
+
+
+def _cookie_sessionid(cookie: str) -> str:
+    for part in (cookie or '').split(';'):
+        k, sep, v = part.strip().partition('=')
+        if sep and k == 'sessionid':
+            return v.strip()
+    return ''
+
+
+def _sign_via_worker(cookie: str, expected_uid: str, settings: dict | None,
+                     intercept_mode: str, b_timeout: float) -> tuple[dict | None, bool]:
+    import hashlib
+    import socket
+    meta = _ensure_sign_worker(settings)
+    port, token = int(meta["port"]), str(meta["token"])
+    _sid = _cookie_sessionid(cookie) or cookie
+    key = hashlib.sha256(_sid.encode('utf-8')).hexdigest()[:16]
+    budget_ms = max(15000, min(65000, int(b_timeout * 1000) - 12000))
+    d0 = -1
+    try:
+        d0 = int(_sign_worker_http(port, token, "GET", "/health", timeout=2.0).get("dispatched_total", -1))
+    except Exception:
+        d0 = -1
+    payload = {"account_key": key, "cookie": cookie, "expected_uid": str(expected_uid or ""),
+               "intercept_mode": str(intercept_mode or ""), "budget_ms": budget_ms}
+    try:
+        resp = _sign_worker_http(port, token, "POST", "/sign", payload, timeout=b_timeout)
+    except urllib.error.URLError as exc:
+        reason = getattr(exc, "reason", None)
+        if isinstance(reason, (ConnectionRefusedError, ConnectionAbortedError, socket.gaierror)) or getattr(reason, "errno", None) == 111:
+            raise _WorkerUnavailable(str(exc))
+        return _worker_timeout_reconcile(port, token, d0)
+    except (TimeoutError, socket.timeout):
+        return _worker_timeout_reconcile(port, token, d0)
+    if not resp.get("state"):
+        if resp.get("dispatched"):
+            return None, True
+        return {"state": "read_failed", "code": -1, "msg": str(resp.get("msg") or resp.get("error") or "worker 返回异常（未发送写请求）")}, False
+    return resp, bool(resp.get("dispatched"))
+
+
+def _worker_timeout_reconcile(port: int, token: str, d0: int) -> tuple[dict | None, bool]:
+    """客户端超时：先立刻撤销出口放行闸（阻止迟到写包），再核对真实放行计数。""" 
+    try:
+        _sign_worker_http(port, token, "POST", "/cancel", {}, timeout=2.0)
+    except Exception:
+        pass
+    time.sleep(0.3)
+    try:
+        d1 = int(_sign_worker_http(port, token, "GET", "/health", timeout=2.0).get("dispatched_total", -1))
+    except Exception:
+        return None, True
+    if d0 >= 0 and d1 >= 0 and d1 == d0:
+        return {"state": "read_failed", "code": -1,
+                "msg": "签到执行超时（已撤销出口放行闸并核实 0 个签到写请求外发）"}, False
+    return None, True
+
+
+def warm_sign_accounts(accounts: list, settings: dict | None = None, timeout_each: float = 75.0) -> dict:
+    """后台预热若干账号的浏览器页面与签名钩子（只做只读准备，绝不发签到写请求）。"""
+    import hashlib
+    if "unittest" in sys.modules and os.environ.get("DB_ALLOW_REAL_BROWSER_IN_TEST") != "1":
+        return {"warmed": []}
+    warmed = []
+    meta = _ensure_sign_worker(settings)
+    for a in accounts or []:
+        if a.get("enabled") is False or not a.get("cookie"):
+            continue
+        expected_uid = str(a.get("uid") or "")
+        _sid = _cookie_sessionid(str(a.get('cookie') or '')) or str(a.get('cookie') or '')
+        key = hashlib.sha256(_sid.encode('utf-8')).hexdigest()[:16]
+        try:
+            r = _sign_worker_http(int(meta["port"]), str(meta["token"]), "POST", "/warm",
+                                  {"account_key": key, "cookie": a["cookie"], "expected_uid": expected_uid},
+                                  timeout=timeout_each)
+            warmed.append({"name": a.get("name"), "ok": bool(r.get("ok")), "warm": bool(r.get("warm")), "ms": r.get("total_ms")})
+        except Exception as exc:
+            warmed.append({"name": a.get("name"), "ok": False, "err": str(exc)[:80]})
+    return {"warmed": warmed}
+
+
+def _run_browser_signer(cookie: str, expected_uid: str = "", settings: dict | None = None,
+                        timeout: float = TIMEOUT_DEFAULT, intercept_mode: str = "") -> tuple[dict | None, bool]:
+    """优先走常驻预热 Worker；请求未到达 Worker（连接未建立/Worker 未启动）时回退单次冷启动脚本。"""
+    settings = settings or {}
+    if settings.get("browser_sign_worker_enabled", True) is not False:
+        b_timeout = max(20.0, min(150.0, float(settings.get("browser_sign_timeout_seconds") or 80)))
+        try:
+            return _sign_via_worker(cookie, expected_uid, settings, intercept_mode, b_timeout)
+        except _WorkerUnavailable:
+            pass
+    return _run_browser_signer_cold(cookie, expected_uid=expected_uid, settings=settings, timeout=timeout, intercept_mode=intercept_mode)
 
 
 def post_checkin(cookie: str, seed: str, timeout: float = TIMEOUT_DEFAULT, settings: dict | None = None,
@@ -1231,6 +1480,7 @@ def cmd_run(args) -> int:
     lines = []
     ok = True
     processed = 0
+    last_write_end = [0.0]
 
     run_source = "check" if args.dry else (os.environ.get("DB_RUN_SOURCE") or "auto")
 
@@ -1260,6 +1510,20 @@ def cmd_run(args) -> int:
             return rc
         return current_cookie
 
+    # 后台并行预热未签账号的浏览器与签名钩子（只读准备，不发写；已签终态账号不浪费资源预热）
+    if not args.dry and settings.get("browser_sign_worker_enabled", True) is not False and ("unittest" not in sys.modules or os.environ.get("DB_ALLOW_REAL_BROWSER_IN_TEST") == "1"):
+        candidates = []
+        for _a in accounts:
+            if _a.get("enabled") is False:
+                continue
+            _ent = ledger["accounts"].get(_a.get("name") or "")
+            _st = str((_ent or {}).get("status") or "")
+            if _st not in TERMINAL_STATES:
+                candidates.append(_a)
+        if candidates:
+            import threading as _th
+            _th.Thread(target=lambda: warm_sign_accounts(candidates, settings), daemon=True).start()
+
     for acct in accounts:
         name = acct.get("name") or "?"
         if acct.get("enabled") is False:
@@ -1277,8 +1541,6 @@ def cmd_run(args) -> int:
                    continuous_days=ent.get("continuous_days"), total_amount=ent.get("total_amount"))
             continue
 
-        if processed and not args.dry and interval > 0:
-            time.sleep(interval + random.uniform(0, min(3.0, interval * 0.3)))
         processed += 1
         seed = seed_for(acct)
 
@@ -1306,7 +1568,7 @@ def cmd_run(args) -> int:
             log_ev(name, "already", f"已核实今日已签，{rw_v} 奖励已入账，连签 {cd_v} 天",
                    reward=rw_v, reward_gained=0, continuous_days=cd_v, total_amount=d.get("total_amount"))
             try:
-                qb2 = query_quota_balance(acct["cookie"], seed, timeout)
+                qb2 = query_quota_balance(acct["cookie"], seed, min(timeout, 6.0))
                 acct["cookie"] = sync_cookie_after_request(name, acct["cookie"])
                 ledger["accounts"][name]["available_total"] = qb2.get("available_total")
                 save_ledger(ledger)
@@ -1344,12 +1606,19 @@ def cmd_run(args) -> int:
                 continue
             # ---- 第二步：领取（失败只记状态，下一个排程时点继续尝试） ----
             try:
+                if interval > 0 and last_write_end[0] > 0:
+                    _gap = time.time() - last_write_end[0]
+                    if _gap < interval:
+                        time.sleep(interval - _gap)
                 r = post_checkin(acct["cookie"], seed, timeout, settings=settings,
                                  expected_uid=str(acct.get("uid") or ""))
+                last_write_end[0] = time.time()
                 acct["cookie"] = sync_cookie_after_request(name, acct["cookie"])
             except ApiError as exc:
+                last_write_end[0] = time.time()
                 rec(name, "write_unknown", detail=str(exc))
-                lines.append(f"{name}：领取请求异常（{exc}），结果未知，今日不再重试；请到豆包电脑版查看")
+                lines.append(f"{name}：领取请求异常（{exc}），结果未知，请到豆包电脑版核实")
+                log_ev(name, "write_unknown", lines[-1].split("：", 1)[-1])
                 ok = False
                 continue
             rst = r["state"]
@@ -1364,7 +1633,7 @@ def cmd_run(args) -> int:
                 log_ev(name, "claimed", f"签到成功，本次领取 +{rw_g}，连签 {new_cd} 天",
                        reward=rw_g, reward_gained=rw_g, continuous_days=new_cd, total_amount=new_tot)
                 try:
-                    qb2 = query_quota_balance(acct["cookie"], seed, timeout)
+                    qb2 = query_quota_balance(acct["cookie"], seed, min(timeout, 6.0))
                     acct["cookie"] = sync_cookie_after_request(name, acct["cookie"])
                     ledger["accounts"][name]["available_total"] = qb2.get("available_total")
                     save_ledger(ledger)
@@ -1386,14 +1655,17 @@ def cmd_run(args) -> int:
                 rec(name, st_rec, code=r.get("code") or CODE_NO_ACTIVITY)
                 msg_r = r.get("msg") or ""
                 lines.append(f"{name}：{describe_result('risk_fused')}（返回 {r.get('code') or CODE_NO_ACTIVITY} {msg_r[:40]}）")
+                log_ev(name, st_rec, lines[-1].split("：", 1)[-1], continuous_days=d.get("continuous_days"), total_amount=d.get("total_amount"))
                 ok = False
             elif rst == "read_failed":
                 rec(name, "read_failed", detail=r.get("msg", ""))
-                lines.append(f"{name}：{r.get('msg') or '写请求发出前安全中止'}（未发送签到写请求，不触发当天熔断）")
+                lines.append(f"{name}：{r.get('msg') or '写请求发出前安全中止'}（未发送签到写请求）")
+                log_ev(name, "read_failed", lines[-1].split("：", 1)[-1])
                 ok = False
             else:
                 rec(name, "write_failed", code=r.get("code"), detail=r.get("msg", ""))
                 lines.append(f"{name}：{describe_result('write_failed', r)}")
+                log_ev(name, "write_failed", lines[-1].split("：", 1)[-1], continuous_days=d.get("continuous_days"), total_amount=d.get("total_amount"))
                 ok = False
         else:
             lines.append(f"{name}：当前状态 {STATE_LABELS.get(st, st)}（未重复发起领取）")
