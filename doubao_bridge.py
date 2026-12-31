@@ -66,7 +66,7 @@ STATUS_LABELS = {
     "already": "今日已签",
     "no_task": "无签到任务",
     "auth_expired": "登录失效",
-    "no_activity": "无可领活动(710010702)",
+    "no_activity": "领取被拒(710010702)",
     "write_failed": "领取失败(不重试)",
     "write_unknown": "领取结果未知(不重试)",
     "detail_error": "面板异常(可重试)",
@@ -1453,7 +1453,7 @@ def run_checkin(body: dict) -> tuple[int, dict]:
                     "summary_lines": summary_lines,
                     "duration_ms": duration_ms,
                     "finished_at": beijing_now().strftime("%H:%M:%S"),
-                    "message": ("豆包签到执行完成" if r.returncode == 0 else "豆包签到存在未成功项，详见输出（写失败按安全策略当天不重试）"),
+                    "message": ("豆包签到执行完成" if r.returncode == 0 else "豆包签到存在未成功项，详见输出"),
                 }
             except subprocess.TimeoutExpired as exc:
                 partial = ""
@@ -1729,7 +1729,7 @@ ACTION_LABELS = {"manual": "手动签到", "auto": "定时自动", "check": "只
 RESULT_LABELS = {
     "claimed": "签到成功", "already": "今日已签", "ready": "今日未签", "no_task": "无签到任务",
     "auth_expired": "登录失效", "read_failed": "查询失败", "write_failed": "领取失败",
-    "write_unknown": "结果未知", "no_activity": "活动不可领", "detail_error": "面板异常",
+    "write_unknown": "结果未知", "no_activity": "领取被拒", "detail_error": "面板异常",
 }
 
 

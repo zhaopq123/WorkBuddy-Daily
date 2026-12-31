@@ -11,8 +11,8 @@
 
 安全策略（重要）：
   1. 永远先只读任务面板，确认有 daily_signin 任务且今天未签，才发领取请求；
-  2. 领取（写）请求每个账号每天最多一次：失败 / 超时 / 返回未知码一律记为终态，
-     当天不再自动重试——公开资料提到 710010702 写失败可能把当天资格作废，宁可不重试；
+  2. 领取（写）走桌面客户端原生链路（launch -> detail -> landing/get -> report -> checkin）；
+     710010702 记为 no_activity 不锁死全天，允许后续定时轮次/手动重试；其它写失败当天不重试；
   3. 只有「读」失败（网络 / 5xx）才会在当天后续定时轮次里自动重试。
 """
 
@@ -35,6 +35,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import re
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -76,27 +78,32 @@ COMMON_PARAMS = {
 }
 
 SESSION_COOKIE_KEYS = ("sessionid", "sessionid_ss", "sid_tt", "sid_guard")
+LAUNCH_PATH = "/alice/user/launch"
+LANDING_GET_PATH = "/alice/ug/campaign/landing/get"
+LANDING_REPORT_PATH = "/alice/ug/campaign/landing/report"
+DESKTOP_AID = "582478"
+DEFAULT_PC_VERSION = "2.43.6"
+DEFAULT_RUNTIME_VERSION = "3.52.1"
 
-# 终态：当天不再自动重试
+# 终态：当天不再自动重试（注意：no_activity/710010702 不在其中，后续轮次与手动可重试）
 TERMINAL_STATES = {
     "claimed",          # 本次领取成功
     "already",          # 今天已签（含幂等返回）
     "no_task",          # 这个账号没有每日签到任务（工作版 / 企业号）
     "auth_expired",     # 登录态失效 710012001
-    "no_activity",      # 有签到任务但领取返回 710010702
     "write_failed",     # 领取接口返回其它错误码
     "write_unknown",    # 领取请求超时 / 非 JSON，结果未知
 }
 OK_STATES = {"claimed", "already", "no_task"}
 # 可重试（只读失败）
-RETRYABLE_STATES = {"read_failed"}
+RETRYABLE_STATES = {"read_failed", "no_activity"}
 
 STATE_LABELS = {
     "claimed": "已领取",
     "already": "今日已签",
     "no_task": "无签到任务",
     "auth_expired": "登录失效",
-    "no_activity": "无可领活动(710010702)",
+    "no_activity": "领取被拒(710010702)",
     "write_failed": "领取失败(不重试)",
     "write_unknown": "领取结果未知(不重试)",
     "read_failed": "查询失败(可重试)",
@@ -422,27 +429,116 @@ def _as_int(v, default: int = 0) -> int:
         return default
 
 
-def _http_post(path: str, cookie: str, payload: dict, seed: str, timeout: float) -> tuple[int, dict]:
+_MS_TLS = threading.local()
+
+
+def _record_ms_token(tok: str) -> None:
+    _MS_TLS.token = str(tok or "")
+
+
+def get_ms_token() -> str:
+    return str(getattr(_MS_TLS, "token", "") or "")
+
+
+def _csrf_from_cookie(cookie: str) -> str:
+    for part in str(cookie or "").split(";"):
+        p = part.strip()
+        if p.startswith("passport_csrf_token=") or p.startswith("passport_csrf_token_default="):
+            return p.split("=", 1)[1].strip()
+    return ""
+
+
+def _ms_token_from_cookie(cookie: str) -> str:
+    for part in str(cookie or "").split(";"):
+        p = part.strip()
+        if p.startswith("msToken="):
+            return p.split("=", 1)[1].strip()
+    return ""
+
+
+def desktop_runtime_cfg(settings: dict | None = None) -> dict:
+    s = dict(settings or {})
+    pc_ver = str(os.environ.get("DOUBAO_PC_VERSION") or s.get("pc_version") or DEFAULT_PC_VERSION).strip()
+    rt_ver = str(os.environ.get("DOUBAO_RUNTIME_VERSION") or s.get("runtime_version") or DEFAULT_RUNTIME_VERSION).strip()
+    nums = [int(x) for x in re.findall(r"\d+", pc_ver)[:3]] or [2, 43, 6]
+    while len(nums) < 3:
+        nums.append(0)
+    vc = str(os.environ.get("DOUBAO_VERSION_CODE") or s.get("version_code") or (nums[0] * 10000 + nums[1] * 100 + nums[2])).strip()
+    device_id = str(os.environ.get("DOUBAO_DEVICE_ID") or s.get("device_id") or "").strip()
+    install_id = str(os.environ.get("DOUBAO_INSTALL_ID") or s.get("install_id") or "").strip()
+    return {"pc_version": pc_ver, "runtime_version": rt_ver, "version_code": vc, "device_id": device_id, "install_id": install_id}
+
+
+def _http_post(path: str, cookie: str, payload: dict, seed: str, timeout: float, *,
+               desktop: bool = False, use_ms_token: bool = False, settings: dict | None = None) -> tuple[int, dict]:
     _record_refreshed_cookie("")
     _record_refreshed_cookie_exp(None)
-    params = dict(COMMON_PARAMS)
-    params.update(device_ids(seed))
-    params.update({"device_id": "", "region": "", "sys_region": ""})
-    url = api_base() + path + "?" + OFFICIAL_QUERY + "&" + urllib.parse.urlencode(params)
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        method="POST",
-        headers={
+    if desktop:
+        dcfg = desktop_runtime_cfg(settings)
+        dev_id = dcfg["device_id"] or device_ids(seed).get("web_id", "")
+        dids = device_ids(seed)
+        params = {
+            "version_code": dcfg["version_code"],
+            "language": "zh",
+            "device_platform": "web",
+            "doubao_device_platform": "desktop",
+            "aid": DESKTOP_AID,
+            "real_aid": DESKTOP_AID,
+            "os": "windows",
+            "pkg_type": "release_version",
+            "pc_version": dcfg["pc_version"],
+            "doubao_pc_version": dcfg["pc_version"],
+            "region": "CN",
+            "sys_region": "CN",
+            "samantha_web": "1",
+            "web_platform": "desktop",
+            "use-olympus-account": "1",
+            "runtime": "web",
+            "runtime_version": dcfg["runtime_version"],
+            "client_platform": "pc_client",
+            "channel": "win",
+            "device_id": dev_id,
+            "web_id": dids.get("web_id", dev_id),
+            "tea_uuid": dids.get("tea_uuid", ""),
+        }
+        if dcfg["install_id"]:
+            params["iid"] = dcfg["install_id"]
+        ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              f"(KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36 SamanthaDoubao/{dcfg['pc_version']}")
+        headers = {
+            "Cookie": cookie,
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/plain, */*",
+            "Referer": "https://www.doubao.com/",
+            "Origin": "https://www.doubao.com",
+            "User-Agent": ua,
+            "Agw-Js-Conv": "str",
+        }
+        csrf = _csrf_from_cookie(cookie)
+        if csrf:
+            headers["x-tt-passport-csrf-token"] = csrf
+    else:
+        params = dict(COMMON_PARAMS)
+        params.update(device_ids(seed))
+        params.update({"device_id": "", "region": "", "sys_region": ""})
+        headers = {
             "Cookie": cookie,
             "Content-Type": "application/json",
             "Accept": "application/json, text/plain, */*",
             "Referer": "https://www.doubao.com/pc/agent-explore",
             "Origin": "https://www.doubao.com",
             "User-Agent": UA,
-        },
-    )
+        }
+
+    if use_ms_token:
+        tok = get_ms_token() or _ms_token_from_cookie(cookie)
+        if tok:
+            params["msToken"] = tok
+
+    url = api_base() + path + "?" + urllib.parse.urlencode(params)
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=body, method="POST", headers=headers)
+    sc_headers = []
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             status = getattr(resp, "status", 200)
@@ -450,6 +546,9 @@ def _http_post(path: str, cookie: str, payload: dict, seed: str, timeout: float)
                 sc_headers = resp.headers.get_all("Set-Cookie") or []
             except Exception:
                 sc_headers = []
+            x_ms = resp.headers.get("x-ms-token") if resp.headers else None
+            if x_ms:
+                _record_ms_token(x_ms)
             _record_refreshed_cookie(_merge_set_cookie(cookie, sc_headers))
             exp_ms = _extract_session_expire_ms(sc_headers)
             if exp_ms:
@@ -470,6 +569,11 @@ def _http_post(path: str, cookie: str, payload: dict, seed: str, timeout: float)
         raise ApiError(f"HTTP {status} 返回的不是 JSON") from None
     if not isinstance(data, dict):
         raise ApiError(f"HTTP {status} 返回结构异常")
+    merged_for_ms = _merge_set_cookie(cookie, sc_headers) if sc_headers else ""
+    if merged_for_ms:
+        ck_ms = _ms_token_from_cookie(merged_for_ms)
+        if ck_ms and not get_ms_token():
+            _record_ms_token(ck_ms)
     return status, data
 
 
@@ -646,21 +750,121 @@ def query_reward_panel(cookie: str, seed: str, timeout: float = TIMEOUT_DEFAULT)
     return out
 
 
-def post_checkin(cookie: str, seed: str, timeout: float = TIMEOUT_DEFAULT) -> dict:
-    """领取（写请求）。调用方必须保证每个账号每天最多调用一次；网络异常抛 ApiError。"""
-    _, body = _http_post(CHECKIN_PATH, cookie, {"scene": CAMPAIGN_GROUP}, seed, timeout)
+def _find_landing_card_ids(data) -> tuple[str, str]:
+    """从 landing/get 响应里尽力提取 card_id 与 button_id（找不到用官方 daily_signin / checkin 兜底）。"""
+    found_card = ""
+    found_btn = ""
+
+    def walk(node, inside_card=False):
+        nonlocal found_card, found_btn
+        if isinstance(node, dict):
+            dc_code = str(node.get("card_code") or node.get("code") or node.get("task_code") or "")
+            is_card = inside_card or dc_code == "daily_signin" or "daily_checkin" in node
+            cid = node.get("card_id")
+            if is_card and cid and not found_card:
+                found_card = str(cid)
+            bid = node.get("button_id")
+            if bid and not found_btn:
+                found_btn = str(bid)
+            for v in node.values():
+                walk(v, is_card)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v, inside_card)
+
+    walk(data)
+    return found_card or "daily_signin", found_btn or "checkin"
+
+
+def post_checkin(cookie: str, seed: str, timeout: float = TIMEOUT_DEFAULT, settings: dict | None = None) -> dict:
+    """桌面客户端原生签到链路（每次运行最多发一次 landing/checkin 写请求）：
+    launch 握手(拿真实 group 与 x-ms-token) -> detail 复查 -> landing/get -> landing/report -> landing/checkin -> detail 复核。
+    """
+    _record_ms_token(_ms_token_from_cookie(cookie))
+
+    group = CAMPAIGN_GROUP
+    try:
+        _, lb = _http_post(LAUNCH_PATH, cookie, {"aid": DESKTOP_AID}, seed, timeout,
+                           desktop=True, use_ms_token=True, settings=settings)
+        lcode = _as_int(lb.get("code"), -1)
+        if lcode == CODE_LOGIN_INVALID:
+            return {"state": "auth_expired", "code": lcode, "msg": str(lb.get("msg") or "")}
+        if lcode == 0 and isinstance(lb.get("data"), dict):
+            ug = lb["data"].get("ug_campaign_info") or {}
+            if isinstance(ug, dict) and str(ug.get("campaign_group_code") or "").strip():
+                group = str(ug["campaign_group_code"]).strip()
+    except ApiError:
+        pass
+
+    try:
+        _, db = _http_post(DETAIL_PATH, cookie, {"campaign_group_code": group}, seed, timeout,
+                           desktop=True, use_ms_token=True, settings=settings)
+    except ApiError as exc:
+        return {"state": "write_unknown", "code": -1, "msg": f"领取前复查异常：{exc}"}
+    dcode = _as_int(db.get("code"), -1)
+    if dcode == CODE_LOGIN_INVALID:
+        return {"state": "auth_expired", "code": dcode, "msg": str(db.get("msg") or "")}
+    if dcode != CODE_OK:
+        return {"state": "write_failed", "code": dcode, "msg": f"detail 异常 {dcode}"}
+    ddata = db.get("data") if isinstance(db.get("data"), dict) else {}
+    tasks = ddata.get("tasks") if isinstance(ddata.get("tasks"), list) else []
+    task = next((t for t in tasks if isinstance(t, dict) and t.get("task_kind") == "daily_signin"), None)
+    dc_info = (task or {}).get("daily_checkin") or {}
+    reward_default = _as_int(((dc_info.get("reward") or {}).get("reward_amount")), 200)
+    if dc_info.get("checked_in_today") is True:
+        return {"state": "already", "code": 0, "msg": "复查已签"}
+
+    try:
+        _, lg = _http_post(LANDING_GET_PATH, cookie, {"scene": group}, seed, timeout,
+                           desktop=True, use_ms_token=True, settings=settings)
+    except ApiError:
+        lg = {}
+    card_id, button_id = _find_landing_card_ids(lg.get("data") if isinstance(lg, dict) else None)
+
+    report_body = {
+        "event_type": "user_operate",
+        "biz_event_name": "check_in",
+        "card_event": {"card_id": card_id, "button_id": button_id, "event_id": str(uuid.uuid4())},
+    }
+    try:
+        _http_post(LANDING_REPORT_PATH, cookie, report_body, seed, timeout,
+                   desktop=True, use_ms_token=True, settings=settings)
+    except ApiError:
+        pass
+
+    _, body = _http_post(CHECKIN_PATH, cookie, {"scene": group}, seed, timeout,
+                         desktop=True, use_ms_token=True, settings=settings)
     code = _as_int(body.get("code"), -1)
     msg = str(body.get("msg") or body.get("message") or "")
     data = body.get("data") if isinstance(body.get("data"), dict) else {}
-    if code == CODE_OK:
-        if data.get("idempotent") is True:
-            return {"state": "already", "code": code, "msg": msg}
-        return {"state": "claimed", "code": code, "msg": msg, "reward": _as_int(data.get("reward_amount"))}
     if code == CODE_LOGIN_INVALID:
         return {"state": "auth_expired", "code": code, "msg": msg}
     if code == CODE_NO_ACTIVITY:
         return {"state": "no_activity", "code": code, "msg": msg}
-    return {"state": "write_failed", "code": code, "msg": msg}
+
+    looks_ok = (code == CODE_OK and (data.get("checked_in") is True or data.get("idempotent") is True or data.get("reward_status") == 3))
+    biz = data.get("biz_error") if isinstance(data.get("biz_error"), dict) else None
+    if biz and str(biz.get("code")) not in ("0", "4", "6"):
+        looks_ok = False
+        msg = str(biz.get("message") or msg)
+    if looks_ok:
+        for i in range(5):
+            if i:
+                time.sleep(1.5)
+            try:
+                _, chk = _http_post(DETAIL_PATH, cookie, {"campaign_group_code": group}, seed, timeout,
+                                    desktop=True, use_ms_token=True, settings=settings)
+            except ApiError:
+                continue
+            cdata = chk.get("data") if isinstance(chk.get("data"), dict) else {}
+            ctasks = cdata.get("tasks") if isinstance(cdata.get("tasks"), list) else []
+            ctask = next((t for t in ctasks if isinstance(t, dict) and t.get("task_kind") == "daily_signin"), None)
+            cdc = (ctask or {}).get("daily_checkin") or {}
+            if cdc.get("checked_in_today") is True:
+                if data.get("idempotent") is True:
+                    return {"state": "already", "code": 0, "msg": "服务端幂等已签"}
+                return {"state": "claimed", "code": 0, "msg": msg or "ok", "reward": _as_int(data.get("reward_amount"), reward_default)}
+    return {"state": "write_failed", "code": code if code != CODE_OK else -1, "msg": msg or "领取后 detail 复查未确认已签"}
 
 
 # --------------------------------------------------------------------------
@@ -857,7 +1061,7 @@ def describe_result(state: str, info: dict | None = None) -> str:
     if state == "auth_expired":
         return "登录失效 / Cookie 已过期（710012001），请重新登录 www.doubao.com 换 Cookie"
     if state == "no_activity":
-        return "有签到任务但领取返回 710010702（无可领活动），当天不再重试"
+        return "领取被拒（710010702 风控/暂不可领），后续定时轮次或手动可重试"
     if state == "write_failed":
         return f"领取失败（code {info.get('code')} {info.get('msg', '')}），当天不再重试"
     if state == "write_unknown":
@@ -1044,7 +1248,7 @@ def cmd_run(args) -> int:
             continue
         ent = ledger["accounts"].get(name)
         refresh_checked = bool(getattr(args, "refresh_checked", False)) and not args.dry
-        is_terminal_acct = bool(ent and ent.get("terminal"))
+        is_terminal_acct = bool(ent and str(ent.get("status") or "") in TERMINAL_STATES)
         if is_terminal_acct and not refresh_checked:
             st_old = str(ent.get("status") or "")
             lbl_old = STATE_LABELS.get(st_old, st_old)
@@ -1106,7 +1310,7 @@ def cmd_run(args) -> int:
             log_ev(name, "read_failed", f"任务面板异常 code {d.get('code')}")
             ok = False
         elif st == "ready":
-            if is_terminal_acct:
+            if is_terminal_acct and not refresh_checked:
                 # 今日账本已为终态（如领取失败/结果未知），手动刷新只做只读展示，绝不触发领取写请求
                 st_old = str(ent.get("status") or "read_failed")
                 lbl_old = STATE_LABELS.get(st_old, st_old)
@@ -1121,7 +1325,7 @@ def cmd_run(args) -> int:
                 continue
             # ---- 第二步：领取（每个账号每天最多一次） ----
             try:
-                r = post_checkin(acct["cookie"], seed, timeout)
+                r = post_checkin(acct["cookie"], seed, timeout, settings=settings)
                 acct["cookie"] = sync_cookie_after_request(name, acct["cookie"])
             except ApiError as exc:
                 rec(name, "write_unknown", detail=str(exc))
