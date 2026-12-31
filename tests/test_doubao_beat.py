@@ -386,6 +386,126 @@ class DoubaoBeatTests(unittest.TestCase):
         raw = json.loads(tr.settings_path().read_text(encoding="utf-8"))
         self.assertIn("wb_renew_days", raw)
 
+    def test_no_redirect_blocks_cookie_forwarding(self):
+        import http.server
+        import threading
+
+        hits_b = []
+
+        class HandlerA(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                # 读取请求体避免连接异常
+                length = int(self.headers.get("Content-Length") or 0)
+                if length:
+                    self.rfile.read(length)
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{srv_b.server_address[1]}/redirect_target")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        class HandlerB(http.server.BaseHTTPRequestHandler):
+            def _rec(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                if length:
+                    self.rfile.read(length)
+                hits_b.append(dict(self.headers))
+                payload = b'{"data":null,"message":"success"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            do_POST = _rec
+            do_GET = _rec
+
+            def log_message(self, *args):
+                pass
+
+        srv_a = http.server.HTTPServer(("127.0.0.1", 0), HandlerA)
+        srv_b = http.server.HTTPServer(("127.0.0.1", 0), HandlerB)
+        ta = threading.Thread(target=srv_a.serve_forever, daemon=True)
+        tb = threading.Thread(target=srv_b.serve_forever, daemon=True)
+        ta.start()
+        tb.start()
+        try:
+            with mock.patch.object(tr, "BEAT_URL", f"http://127.0.0.1:{srv_a.server_address[1]}/passport/doubao/security_token_beat/"):
+                res = tr.doubao_security_token_beat("sessionid=TOP_SECRET_COOKIE_XYZ; passport_csrf_token=c1", {"account_key": "uid:1"})
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["http_status"], 302)
+            self.assertEqual(hits_b, [], "302 跳转目标绝不能收到任何带 Cookie 的请求")
+        finally:
+            srv_a.shutdown()
+            srv_a.server_close()
+            srv_b.shutdown()
+            srv_b.server_close()
+
+    def test_checkpoint_persisted_before_next_account(self):
+        self._write_cfg([self._acct("A"), self._acct("B"), self._acct("C")])
+        seen_during_b = {}
+
+        def beat_fn(cookie, a, timeout):
+            if a["name"] == "B":
+                disk = {x["name"]: x for x in self._read_cfg()["accounts"]}
+                seen_during_b["A_saved"] = disk["A"].get("last_beat_ok")
+                seen_during_b["C_untouched"] = ("last_beat_at" not in disk["C"])
+            return {"ok": True, "kind": "ok", "message": "success", "http_status": 200}
+
+        res = tr.run_doubao_heartbeat(
+            force=True, source="manual", inter_gap=(0, 0), sleep_fn=lambda _: None, beat_fn=beat_fn
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(seen_during_b.get("A_saved"), True, "第 2 个号发送前，第 1 个号的结果必须已经落盘（checkpoint）")
+        self.assertTrue(seen_during_b.get("C_untouched"))
+
+    def test_round_budget_defers_and_partial_flag(self):
+        self._write_cfg([self._acct("A"), self._acct("B"), self._acct("C")])
+        calls = []
+
+        def beat_ok(c, a, t):
+            calls.append(a["name"])
+            return {"ok": True, "kind": "ok", "message": "success", "http_status": 200}
+
+        # 极小的预算：第 1 个号照常执行，后续号全部顺延不超时
+        res = tr.run_doubao_heartbeat(
+            force=True, source="manual", round_budget_sec=0.000001,
+            sleep_fn=lambda _: None, beat_fn=beat_ok,
+        )
+        self.assertTrue(res["executed"])
+        self.assertTrue(res["ok"], "顺延不是失败，不应返回 ok=False")
+        self.assertEqual(res["attempted"], 1)
+        self.assertEqual(res["deferred"], 2)
+        self.assertEqual(calls, ["A"])
+        self.assertIn("留待下个检查点", res["message"])
+        logs = tr.read_renewal_log()
+        self.assertTrue(logs[0]["ok"])
+        self.assertFalse(logs[0]["partial"])
+
+        # 混合结果：1 成 1 败 -> partial=True 且 ok=False，前端据此显示「部分成功」
+        self._write_cfg([self._acct("X"), self._acct("Y")])
+
+        def mixed(c, a, t):
+            if a["name"] == "X":
+                return {"ok": True, "kind": "ok", "message": "success", "http_status": 200}
+            return {"ok": False, "kind": "beat_rejected", "message": "error", "http_status": 200}
+
+        r2 = tr.run_doubao_heartbeat(force=True, source="manual", sleep_fn=lambda _: None, beat_fn=mixed)
+        self.assertFalse(r2["ok"])
+        self.assertTrue(r2["partial"])
+        self.assertTrue(tr.read_renewal_log()[0]["partial"])
+
+    def test_missing_sessionid_skipped_locally(self):
+        self._write_cfg([self._acct("NoSid", cookie="ttwid=abc; odin_tt=def")])
+        calls = []
+        for force in (False, True):
+            r = tr.run_doubao_heartbeat(force=force, source="manual" if force else "auto",
+                                        sleep_fn=lambda _: None, beat_fn=lambda *a: calls.append(1))
+            self.assertFalse(r["executed"])
+        self.assertEqual(calls, [], "缺 sessionid 的 Cookie 必须在本地直接跳过，0 网络请求")
+
     def test_scheduler_beat_slots_and_independence(self):
         # 本地到期检查固定每 4h 一次 :23（与业务间隔设置解耦，0 外网本地检查）
         bt = scheduler.beat_times()

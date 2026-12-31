@@ -470,9 +470,16 @@ def _cookie_map(cookie: str) -> dict:
     return out
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """禁止跟随任何 30x 跳转：防止跳转目标主机收到带 Cookie 的请求（安全加固）。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _post_beat_raw(url: str, body: bytes, headers: dict, timeout: float):
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     try:
         with opener.open(req, timeout=timeout) as resp:
             status = getattr(resp, "status", 200)
@@ -482,6 +489,11 @@ def _post_beat_raw(url: str, body: bytes, headers: dict, timeout: float):
             raw = exc.read().decode("utf-8", "replace")
         except Exception:
             raw = ""
+        finally:
+            try:
+                exc.close()
+            except Exception:
+                pass
         return int(exc.code or 0), raw
 
 
@@ -701,7 +713,9 @@ def _select_beat_candidates(cfg: dict, bstate: dict, force: bool, interval_hours
         if (a.get("last_state") or "") == "auth_expired":
             skip_auth += 1
             continue
-        if not str(a.get("cookie") or "").strip():
+        ck_str = str(a.get("cookie") or "")
+        if not ck_str.strip() or "sessionid=" not in ck_str:
+            # 无 sessionid 的匿名/残缺 Cookie 本地直接跳过，不发无意义的 passport 请求
             skip_auth += 1
             continue
         last_attempt_ts = _iso_to_ts(a.get("last_beat_at"))
@@ -729,7 +743,7 @@ def _select_beat_candidates(cfg: dict, bstate: dict, force: bool, interval_hours
         if skip_backoff:
             parts.append(f"{skip_backoff} 个号处于退避期")
         if skip_auth:
-            parts.append(f"{skip_auth} 个登录失效或缺 Cookie 号已跳过")
+            parts.append(f"{skip_auth} 个登录失效或缺 sessionid 号已跳过")
         if skip_disabled:
             parts.append(f"{skip_disabled} 个停用号已跳过")
         early = {"ok": True, "executed": False, "attempted": 0, "succeeded": 0,
@@ -744,7 +758,7 @@ def _select_beat_candidates(cfg: dict, bstate: dict, force: bool, interval_hours
 
 def run_doubao_heartbeat(force: bool = False, source: str = "auto", jitter_max: float = 0.0,
                         inter_gap=None, sleep_fn=None, rng=None, timeout: float = 15.0,
-                        beat_fn=None) -> dict:
+                        beat_fn=None, round_budget_sec=None) -> dict:
     """执行一轮豆包会话心跳保活（严格防频繁、防并发、防静默失效）。
 
     时序设计：
@@ -796,10 +810,25 @@ def run_doubao_heartbeat(force: bool = False, source: str = "auto", jitter_max: 
         skip_auth = skips["skip_auth"]
         skip_disabled = skips["skip_disabled"]
 
+        # 单轮发送时间预算：手动默认 90s（确保在浏览器 120s 超时前返回），自动默认 900s（远小于调度看门狗 30min）
+        budget_sec = float(round_budget_sec if round_budget_sec is not None else (900.0 if is_auto else 90.0))
+        send_start_ts = time.time()
         results = []
-        updates = {}  # key_tuple -> fields dict
         rate_limited_hit = None
-        bstate_dirty = False
+        deferred = 0
+
+        def _persist_one(ktuple, fields):
+            """每完成一个号立即在 config 锁内原子落盘（checkpoint），中途异常/被杀/限流都不丢已完成记录。"""
+            def _apply_one(cfg_to_upd):
+                for item in cfg_to_upd.get("accounts") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    it_key = (str(item.get("name") or ""), str(item.get("account_key") or item.get("seed") or ""))
+                    if it_key == ktuple:
+                        item.update(fields)
+                        return True
+                return False
+            _update_doubao_config(_apply_one)
 
         for i, (idx, a) in enumerate(to_send):
             if i > 0:
@@ -807,6 +836,9 @@ def run_doubao_heartbeat(force: bool = False, source: str = "auto", jitter_max: 
                 gap = rng.uniform(min(lo, hi), max(lo, hi)) if hi > 0 else 0.0
                 if gap > 0:
                     sleep_fn(gap)
+                if (time.time() - send_start_ts) > budget_sec:
+                    deferred = len(to_send) - i
+                    break  # 超出本轮预算：剩余号留待下个本地检查点，不硬撑超时
             name = str(a.get("name") or f"账号{idx + 1}")
             ktuple = (name, str(a.get("account_key") or a.get("seed") or ""))
             try:
@@ -837,11 +869,11 @@ def run_doubao_heartbeat(force: bool = False, source: str = "auto", jitter_max: 
             results.append({"name": name, "ok": ok, "kind": kind, "msg": msg_txt, "http_status": r.get("http_status", 0)})
 
             if kind == "rate_limited":
-                # 纯本地保护动作：记录全局 24h 冷却（不做任何外部推送）
+                # 纯本地保护动作：先立即持久化 24h 冷却，再停本轮（顺序保证即使后续写配置异常冷却也已生效）
                 bstate["backoff_until"] = now_round + RATE_LIMIT_COOLDOWN_SECONDS
-                bstate_dirty = True
                 fields["beat_next_allowed_at"] = datetime.fromtimestamp(now_round + RATE_LIMIT_COOLDOWN_SECONDS, TZ8).isoformat(timespec="seconds")
-                updates[ktuple] = fields
+                _save_beat_state(bstate)
+                _persist_one(ktuple, fields)
                 rate_limited_hit = name
                 break  # 立即停本轮后续账号，绝不继续打
 
@@ -849,37 +881,24 @@ def run_doubao_heartbeat(force: bool = False, source: str = "auto", jitter_max: 
                 # 纯本地退避：该号 12h 内自动心跳跳过（不做任何外部推送）
                 next_allowed = now_round + REJECT_BACKOFF_SECONDS
                 fields["beat_next_allowed_at"] = datetime.fromtimestamp(next_allowed, TZ8).isoformat(timespec="seconds")
-            updates[ktuple] = fields
+            _persist_one(ktuple, fields)
 
         attempted = len(results)
-
-        # 一把 config 锁内原子合并写回，绝不覆盖并发改备注/开关/签到回写
-        def _apply(cfg_to_upd):
-            changed = False
-            for item in cfg_to_upd.get("accounts") or []:
-                if not isinstance(item, dict):
-                    continue
-                ktuple = (str(item.get("name") or ""), str(item.get("account_key") or item.get("seed") or ""))
-                if ktuple in updates:
-                    item.update(updates[ktuple])
-                    changed = True
-            return changed
-
-        _update_doubao_config(_apply)
-        if bstate_dirty:
-            _save_beat_state(bstate)
-
         ok_cnt = sum(1 for r in results if r["ok"])
-        all_ok = (attempted > 0 and ok_cnt == attempted)
+        no_failure = (attempted > 0 and ok_cnt == attempted)
+        partial = (0 < ok_cnt < attempted)
         kind_label = "beat_manual" if source == "manual" else "beat_auto"
         log_msg = f"官方会话心跳 {ok_cnt}/{attempted} 成功（间隔 {interval_hours}h）"
         if rate_limited_hit:
             log_msg = f"心跳 {ok_cnt}/{attempted} 成功：{rate_limited_hit} 触发限流，已停本轮并全局冷却 24h"
+        elif deferred:
+            log_msg += f"；{deferred} 个超本轮预算留待下轮"
         append_renewal_log({
             "platform": "doubao",
-            "account": f"{attempted} 个心跳账号",
+            "account": f"{attempted} 个心跳账号" + (f"（另 {deferred} 个顺延）" if deferred else ""),
             "kind": kind_label,
-            "ok": all_ok,
+            "ok": no_failure,
+            "partial": partial,
             "msg": log_msg,
         })
 
@@ -889,14 +908,18 @@ def run_doubao_heartbeat(force: bool = False, source: str = "auto", jitter_max: 
         other_fail = sum(1 for r in results if not r["ok"] and r["kind"] != "rate_limited")
         if other_fail:
             summary_parts.append(f"{other_fail} 个未通过（不立即重试，顺延下轮检查）")
+        if deferred:
+            summary_parts.append(f"{deferred} 个因超单轮时间预算留待下个检查点（已完成的结果均已落盘）")
         skip_total = skip_recent + skip_fresh + skip_auth + skip_disabled + skip_backoff
         if skip_total:
             summary_parts.append(f"{skip_total} 个按护栏跳过（间隔内已续 {skip_recent + skip_fresh} / 退避 {skip_backoff} / 失效或停用 {skip_auth + skip_disabled}）")
         return {
-            "ok": all_ok,
+            "ok": no_failure,
+            "partial": partial,
             "executed": True,
             "attempted": attempted,
             "succeeded": ok_cnt,
+            "deferred": deferred,
             "skipped_fresh": skip_recent + skip_fresh,
             "skipped_auth": skip_auth + skip_disabled,
             "message": "；".join(summary_parts),

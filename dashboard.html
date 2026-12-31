@@ -963,7 +963,7 @@
                   <el-table-column label="平台" width="85"><template v-slot:default="s"><span class="plat-mini-tag" :class="s.row.platform === 'wb' ? 'wb' : 'db'">{{ s.row.platform === 'wb' ? 'WB' : '豆包' }}</span></template></el-table-column>
                   <el-table-column prop="account" label="账号" min-width="110"></el-table-column>
                   <el-table-column label="类型" width="120"><template v-slot:default="s"><span>{{ s.row.kind === 'cookie_slide' ? 'Cookie 滑动续期' : (s.row.kind === 'beat_auto' ? '心跳保活·自动' : (s.row.kind === 'beat_manual' ? '心跳保活·手动' : (s.row.kind === 'manual' ? '手动触发' : '定时自动'))) }}</span></template></el-table-column>
-                  <el-table-column label="结果" width="90"><template v-slot:default="s"><span class="v3-pill" :class="s.row.ok ? 'ok' : 'err'">{{ s.row.ok ? '成功' : '失败' }}</span></template></el-table-column>
+                  <el-table-column label="结果" width="100"><template v-slot:default="s"><span class="v3-pill" :class="s.row.ok ? 'ok' : (s.row.partial ? 'warn' : 'err')">{{ s.row.ok ? '成功' : (s.row.partial ? '部分成功' : '失败') }}</span></template></el-table-column>
                   <el-table-column label="说明" min-width="260" show-overflow-tooltip><template v-slot:default="s"><span>{{ s.row.reason ? s.row.reason + ' · ' : '' }}{{ s.row.msg }}</span></template></el-table-column>
                 </el-table>
               </div>
