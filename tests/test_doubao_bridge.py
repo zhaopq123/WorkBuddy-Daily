@@ -34,7 +34,7 @@ FAKE_DC_SOURCE = r'''
 import json, os, time
 from pathlib import Path
 
-CRON_TIMES = ("5 9 * * *", "35 9 * * *", "5 11 * * *", "5 15 * * *")
+CRON_TIMES = ("35 9 * * *",)
 TIMEOUT_DEFAULT = 20
 STATE_LABELS = {
     "claimed": "已领取", "already": "今日已签", "no_task": "无签到任务",
@@ -774,13 +774,13 @@ class OpsAndHttpIntegrationTests(BridgeTestCase):
         self.assertTrue(s["available"])
         self.assertEqual({"total": 3, "done": 1, "pending": 1, "issues": 1, "no_task": 0}, s["counts"])
         self.assertIn("at", s["next_run"])
-        self.assertEqual(["09:05", "09:35", "11:05", "15:05"], s["next_run"]["slots"])
-        self.assertEqual("15:05", s["next_run"]["at"])
+        self.assertEqual(["09:35"], s["next_run"]["slots"])
+        self.assertEqual("09:35", s["next_run"]["at"])
 
         after = db.beijing_now().replace(hour=16, minute=0, second=0, microsecond=0)
         with mock.patch.object(db, "beijing_now", return_value=after):
             s_wrap = db.build_summary()
-        self.assertEqual("09:05", s_wrap["next_run"]["at"])
+        self.assertEqual("09:35", s_wrap["next_run"]["at"])
 
         full = db.build_overview()
         self.assertTrue(full["ok"])
@@ -899,15 +899,15 @@ class OpsAndHttpIntegrationTests(BridgeTestCase):
 class DoubaoSchedulerIntegrationTests(BridgeTestCase):
     def test_doubao_slots_and_wbdaily_times_match(self):
         slots = db.doubao_slots()
-        self.assertEqual(((9, 5), (9, 35), (11, 5), (15, 5)), slots)
+        self.assertEqual(((9, 35),), slots)
         self.assertEqual(slots, wb_sched.doubao_times())
 
     def test_jobs_at_doubao_coexists_with_buddy_without_breaking_existing(self):
-        # 09:05 同时是 buddy(:05) 与 doubao 时点：两者都在且 buddy 在前
+        # 默认单点 09:35 后，09:05 只有 buddy 时点（不与 doubao 重叠）
         jobs = wb_sched.jobs_at(dt_mod.datetime(2026, 1, 1, 9, 5))
         kinds = [j[0] for j in jobs]
         self.assertIn("buddy", kinds)
-        self.assertIn("doubao", kinds)
+        self.assertNotIn("doubao", kinds)
         self.assertEqual("buddy", kinds[0])
 
         # 09:35 是豆包时点但不是 buddy 时点

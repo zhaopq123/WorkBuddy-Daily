@@ -11,8 +11,8 @@
 
 安全策略（重要）：
   1. 永远先只读任务面板，确认有 daily_signin 任务且今天未签，才发领取请求；
-  2. 领取（写）走桌面客户端原生链路（launch -> detail -> landing/get -> report -> checkin）；
-     710010702 记为 no_activity 不锁死全天，允许后续定时轮次/手动重试；其它写失败当天不重试；
+  2. 领取（写）走 vivo 真 Chrome 官网页内链路（UID校验 -> launch 预热 msToken -> detail 未签复查 -> bdms 原生签 a_bogus -> 单次 checkin -> detail 复核）；
+     一旦触发 710010702 立即记 risk_fused 当天硬熔断：当天自动与手动（含 refresh_checked）绝不再发写请求；其它写失败当天不重试；
   3. 只有「读」失败（网络 / 5xx）才会在当天后续定时轮次里自动重试。
 """
 
@@ -85,7 +85,7 @@ DESKTOP_AID = "582478"
 DEFAULT_PC_VERSION = "2.43.6"
 DEFAULT_RUNTIME_VERSION = "3.52.1"
 
-# 终态：当天不再自动重试（注意：no_activity/710010702 不在其中，后续轮次与手动可重试）
+# 终态：当天不再写（既挡自动也挡手动，含 refresh_checked）
 TERMINAL_STATES = {
     "claimed",          # 本次领取成功
     "already",          # 今天已签（含幂等返回）
@@ -93,17 +93,22 @@ TERMINAL_STATES = {
     "auth_expired",     # 登录态失效 710012001
     "write_failed",     # 领取接口返回其它错误码
     "write_unknown",    # 领取请求超时 / 非 JSON，结果未知
+    "no_activity",      # 710010702 领取被拒（历史状态名，兼容旧账本）
+    "risk_fused",       # 710010702 触发风控熔断，当天硬停写
 }
+# 风控熔断专用状态集合（用于给出明确的「风控保护已拦截」提示）
+DAY_WRITE_FUSE_STATES = {"no_activity", "risk_fused"}
 OK_STATES = {"claimed", "already", "no_task"}
-# 可重试（只读失败）
-RETRYABLE_STATES = {"read_failed", "no_activity"}
+# 可重试：仅限未发出写请求的只读失败
+RETRYABLE_STATES = {"read_failed"}
 
 STATE_LABELS = {
     "claimed": "已领取",
     "already": "今日已签",
     "no_task": "无签到任务",
     "auth_expired": "登录失效",
-    "no_activity": "领取被拒(710010702)",
+    "no_activity": "风控冷却·今日停写(710010702)",
+    "risk_fused": "风控冷却·今日停写",
     "write_failed": "领取失败(不重试)",
     "write_unknown": "领取结果未知(不重试)",
     "read_failed": "查询失败(可重试)",
@@ -776,95 +781,109 @@ def _find_landing_card_ids(data) -> tuple[str, str]:
     return found_card or "daily_signin", found_btn or "checkin"
 
 
-def post_checkin(cookie: str, seed: str, timeout: float = TIMEOUT_DEFAULT, settings: dict | None = None) -> dict:
-    """桌面客户端原生签到链路（每次运行最多发一次 landing/checkin 写请求）：
-    launch 握手(拿真实 group 与 x-ms-token) -> detail 复查 -> landing/get -> landing/report -> landing/checkin -> detail 复核。
+PROOT_ROOTFS_TMP_CANDIDATES = (
+    "/data/data/com.termux/files/usr/var/lib/proot-distro/containers/ubuntu/rootfs/tmp",
+    "/data/data/com.termux/files/usr/var/lib/proot-distro/installed-rootfs/ubuntu/tmp",
+)
+PROOT_DISTRO_BIN = "/data/data/com.termux/files/usr/bin/proot-distro"
+
+
+def _proot_rootfs_tmp() -> str | None:
+    for p in PROOT_ROOTFS_TMP_CANDIDATES:
+        if os.path.isdir(p):
+            return p
+    return None
+
+
+def _run_browser_signer(cookie: str, expected_uid: str = "", settings: dict | None = None,
+                        timeout: float = TIMEOUT_DEFAULT, intercept_mode: str = "") -> tuple[dict | None, bool]:
+    """在 vivo proot Ubuntu 内调用真 Chrome 浏览器签到脚本 doubao_browser_sign.mjs。
+    返回 (result_dict_or_None, write_dispatched)。Cookie 经 proot /tmp 下 0600 临时文件传递，用完即删。
     """
-    _record_ms_token(_ms_token_from_cookie(cookie))
+    settings = settings or {}
+    rootfs_tmp = _proot_rootfs_tmp()
+    if rootfs_tmp is None:
+        raise ApiError("未找到 vivo proot Ubuntu 的 /tmp 目录（浏览器签到需要 proot 环境）")
 
-    group = CAMPAIGN_GROUP
+    script_src = Path(os.environ.get("DOUBAO_SIGN_MJS") or (Path(__file__).resolve().parent / "doubao_browser_sign.mjs"))
+    if not script_src.is_file():
+        raise ApiError(f"浏览器签到脚本不存在：{script_src}")
+    script_text = script_src.read_text(encoding="utf-8")
+
+    b_timeout = float(settings.get("browser_sign_timeout_seconds") or 95)
+    b_timeout = max(20.0, min(120.0, b_timeout))
+
+    fd_cfg, cfg_host = tempfile.mkstemp(prefix=".dbsign-cfg-", suffix=".json", dir=rootfs_tmp)
+    os.chmod(cfg_host, 0o600)
+    fd_js, js_host = tempfile.mkstemp(prefix=".dbsign-js-", suffix=".mjs", dir=rootfs_tmp)
+    os.chmod(js_host, 0o600)
     try:
-        _, lb = _http_post(LAUNCH_PATH, cookie, {"aid": DESKTOP_AID}, seed, timeout,
-                           desktop=True, use_ms_token=True, settings=settings)
-        lcode = _as_int(lb.get("code"), -1)
-        if lcode == CODE_LOGIN_INVALID:
-            return {"state": "auth_expired", "code": lcode, "msg": str(lb.get("msg") or "")}
-        if lcode == 0 and isinstance(lb.get("data"), dict):
-            ug = lb["data"].get("ug_campaign_info") or {}
-            if isinstance(ug, dict) and str(ug.get("campaign_group_code") or "").strip():
-                group = str(ug["campaign_group_code"]).strip()
-    except ApiError:
-        pass
+        with os.fdopen(fd_cfg, "w", encoding="utf-8") as fh:
+            json.dump({
+                "cookie": cookie,
+                "expected_uid": expected_uid,
+                "initial_ms_token": _ms_token_from_cookie(cookie),
+                "intercept_mode": intercept_mode,
+            }, fh, ensure_ascii=False)
+        with os.fdopen(fd_js, "w", encoding="utf-8") as fh:
+            fh.write(script_text)
 
-    try:
-        _, db = _http_post(DETAIL_PATH, cookie, {"campaign_group_code": group}, seed, timeout,
-                           desktop=True, use_ms_token=True, settings=settings)
-    except ApiError as exc:
-        return {"state": "write_unknown", "code": -1, "msg": f"领取前复查异常：{exc}"}
-    dcode = _as_int(db.get("code"), -1)
-    if dcode == CODE_LOGIN_INVALID:
-        return {"state": "auth_expired", "code": dcode, "msg": str(db.get("msg") or "")}
-    if dcode != CODE_OK:
-        return {"state": "write_failed", "code": dcode, "msg": f"detail 异常 {dcode}"}
-    ddata = db.get("data") if isinstance(db.get("data"), dict) else {}
-    tasks = ddata.get("tasks") if isinstance(ddata.get("tasks"), list) else []
-    task = next((t for t in tasks if isinstance(t, dict) and t.get("task_kind") == "daily_signin"), None)
-    dc_info = (task or {}).get("daily_checkin") or {}
-    reward_default = _as_int(((dc_info.get("reward") or {}).get("reward_amount")), 200)
-    if dc_info.get("checked_in_today") is True:
-        return {"state": "already", "code": 0, "msg": "复查已签"}
-
-    try:
-        _, lg = _http_post(LANDING_GET_PATH, cookie, {"scene": group}, seed, timeout,
-                           desktop=True, use_ms_token=True, settings=settings)
-    except ApiError:
-        lg = {}
-    card_id, button_id = _find_landing_card_ids(lg.get("data") if isinstance(lg, dict) else None)
-
-    report_body = {
-        "event_type": "user_operate",
-        "biz_event_name": "check_in",
-        "card_event": {"card_id": card_id, "button_id": button_id, "event_id": str(uuid.uuid4())},
-    }
-    try:
-        _http_post(LANDING_REPORT_PATH, cookie, report_body, seed, timeout,
-                   desktop=True, use_ms_token=True, settings=settings)
-    except ApiError:
-        pass
-
-    _, body = _http_post(CHECKIN_PATH, cookie, {"scene": group}, seed, timeout,
-                         desktop=True, use_ms_token=True, settings=settings)
-    code = _as_int(body.get("code"), -1)
-    msg = str(body.get("msg") or body.get("message") or "")
-    data = body.get("data") if isinstance(body.get("data"), dict) else {}
-    if code == CODE_LOGIN_INVALID:
-        return {"state": "auth_expired", "code": code, "msg": msg}
-    if code == CODE_NO_ACTIVITY:
-        return {"state": "no_activity", "code": code, "msg": msg}
-
-    looks_ok = (code == CODE_OK and (data.get("checked_in") is True or data.get("idempotent") is True or data.get("reward_status") == 3))
-    biz = data.get("biz_error") if isinstance(data.get("biz_error"), dict) else None
-    if biz and str(biz.get("code")) not in ("0", "4", "6"):
-        looks_ok = False
-        msg = str(biz.get("message") or msg)
-    if looks_ok:
-        for i in range(5):
-            if i:
-                time.sleep(1.5)
+        proc_args = [
+            PROOT_DISTRO_BIN, "login", "ubuntu", "--",
+            "/usr/local/bin/node", "/tmp/" + os.path.basename(js_host), "/tmp/" + os.path.basename(cfg_host),
+        ]
+        proc = subprocess.Popen(proc_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, encoding="utf-8", errors="replace")
+        try:
+            out, err = proc.communicate(timeout=b_timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
             try:
-                _, chk = _http_post(DETAIL_PATH, cookie, {"campaign_group_code": group}, seed, timeout,
-                                    desktop=True, use_ms_token=True, settings=settings)
-            except ApiError:
-                continue
-            cdata = chk.get("data") if isinstance(chk.get("data"), dict) else {}
-            ctasks = cdata.get("tasks") if isinstance(cdata.get("tasks"), list) else []
-            ctask = next((t for t in ctasks if isinstance(t, dict) and t.get("task_kind") == "daily_signin"), None)
-            cdc = (ctask or {}).get("daily_checkin") or {}
-            if cdc.get("checked_in_today") is True:
-                if data.get("idempotent") is True:
-                    return {"state": "already", "code": 0, "msg": "服务端幂等已签"}
-                return {"state": "claimed", "code": 0, "msg": msg or "ok", "reward": _as_int(data.get("reward_amount"), reward_default)}
-    return {"state": "write_failed", "code": code if code != CODE_OK else -1, "msg": msg or "领取后 detail 复查未确认已签"}
+                out, err = proc.communicate(timeout=10)
+            except Exception:
+                out, err = "", ""
+            combined = (out or "") + "\n" + (err or "")
+            return None, ("WRITE_DISPATCHED:1" in combined)
+
+        combined = (out or "") + "\n" + (err or "")
+        dispatched = "WRITE_DISPATCHED:1" in combined
+        result = None
+        for line in (out or "").splitlines():
+            if line.startswith("SIGN_RESULT_JSON:"):
+                try:
+                    obj = json.loads(line[len("SIGN_RESULT_JSON:"):])
+                    if isinstance(obj, dict) and obj.get("state"):
+                        result = obj
+                except ValueError:
+                    pass
+        return result, dispatched
+    finally:
+        for p in (cfg_host, js_host):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+
+
+def post_checkin(cookie: str, seed: str, timeout: float = TIMEOUT_DEFAULT, settings: dict | None = None,
+                 expected_uid: str = "", intercept_mode: str = "") -> dict:
+    """真浏览器页内原生签名签到（UID校验 -> msToken 预热 -> detail 复查 -> bdms 签 a_bogus -> 单次 checkin）。
+    写前安全条件不满足时返回 read_failed（未发写请求、不熔断）；触发 710010702 返回 risk_fused 当天硬熔断。
+    """
+    try:
+        result, dispatched = _run_browser_signer(
+            cookie, expected_uid=expected_uid, settings=settings, timeout=timeout, intercept_mode=intercept_mode
+        )
+    except ApiError as exc:
+        return {"state": "read_failed", "code": -1, "msg": f"浏览器签到未启动（未发送写请求）：{exc}"}
+    if isinstance(result, dict) and result.get("state"):
+        if result["state"] == "no_activity":
+            result["state"] = "risk_fused"
+            result["code"] = result.get("code") or CODE_NO_ACTIVITY
+        return result
+    if not dispatched:
+        return {"state": "read_failed", "code": -1, "msg": "浏览器签到在发出写请求前中止，未向豆包发送签到请求"}
+    return {"state": "write_unknown", "code": -1, "msg": "浏览器签到发出写请求后超时或进程异常，结果未知，今日不再重试"}
 
 
 # --------------------------------------------------------------------------
@@ -1061,7 +1080,9 @@ def describe_result(state: str, info: dict | None = None) -> str:
     if state == "auth_expired":
         return "登录失效 / Cookie 已过期（710012001），请重新登录 www.doubao.com 换 Cookie"
     if state == "no_activity":
-        return "领取被拒（710010702 风控/暂不可领），后续定时轮次或手动可重试"
+        return "领取被拒（710010702 风控），今日已熔断停写，明日重置后再试"
+    if state == "risk_fused":
+        return "触发豆包风控（710010702），今日已熔断停写（手动也不重试），明日重置后再试"
     if state == "write_failed":
         return f"领取失败（code {info.get('code')} {info.get('msg', '')}），当天不再重试"
     if state == "write_unknown":
@@ -1310,9 +1331,19 @@ def cmd_run(args) -> int:
             log_ev(name, "read_failed", f"任务面板异常 code {d.get('code')}")
             ok = False
         elif st == "ready":
-            if is_terminal_acct and not refresh_checked:
-                # 今日账本已为终态（如领取失败/结果未知），手动刷新只做只读展示，绝不触发领取写请求
+            if is_terminal_acct:
+                # 今日账本已为终态（含风控熔断/写失败/结果未知）：即便手动 refresh_checked 也绝不发写请求
                 st_old = str(ent.get("status") or "read_failed")
+                if st_old in DAY_WRITE_FUSE_STATES:
+                    # 兼容旧账本 no_activity：原地归一为 risk_fused 终态，不增加 attempts、不重复刷历史
+                    ent["status"] = "risk_fused"
+                    ent["terminal"] = True
+                    ent["code"] = CODE_NO_ACTIVITY
+                    save_ledger(ledger)
+                    fuse_msg = "今日风控保护中（已记录 710010702），当天自动与手动写请求均熔断停写；本次仅只读核实，未发送签到写请求（明日自动恢复）"
+                    lines.append(f"{name}：{fuse_msg}")
+                    log_ev(name, "risk_fused", fuse_msg)
+                    continue
                 lbl_old = STATE_LABELS.get(st_old, st_old)
                 lines.append(f"{name}：今日已处理过（{lbl_old}），按安全规则不重复发起领取（官方当前显示未签）")
                 log_ev(name, st_old, f"今日已处理过（{lbl_old}），安全规则保护未重复领取",
@@ -1323,9 +1354,10 @@ def cmd_run(args) -> int:
                 log_ev(name, "ready", "今日未签（dry-run 预演未领取）", reward=d.get("reward_amount"),
                        continuous_days=d.get("continuous_days"), total_amount=d.get("total_amount"))
                 continue
-            # ---- 第二步：领取（每个账号每天最多一次） ----
+            # ---- 第二步：领取（每个账号每天最多一次；触发风控当天熔断） ----
             try:
-                r = post_checkin(acct["cookie"], seed, timeout, settings=settings)
+                r = post_checkin(acct["cookie"], seed, timeout, settings=settings,
+                                 expected_uid=str(acct.get("uid") or ""))
                 acct["cookie"] = sync_cookie_after_request(name, acct["cookie"])
             except ApiError as exc:
                 rec(name, "write_unknown", detail=str(exc))
@@ -1361,9 +1393,15 @@ def cmd_run(args) -> int:
                 log_ev(name, "auth_expired", "领取时返回登录失效")
                 lines.append(f"{name}：{describe_result('auth_expired')}")
                 ok = False
-            elif rst == "no_activity":
-                rec(name, "no_activity")
-                lines.append(f"{name}：{describe_result('no_activity')}")
+            elif rst in ("no_activity", "risk_fused"):
+                st_rec = "risk_fused"
+                rec(name, st_rec, code=r.get("code") or CODE_NO_ACTIVITY)
+                msg_r = r.get("msg") or ""
+                lines.append(f"{name}：{describe_result('risk_fused')}（返回 {r.get('code') or CODE_NO_ACTIVITY} {msg_r[:40]}；此后当天自动与手动均不再发送写请求）")
+                ok = False
+            elif rst == "read_failed":
+                rec(name, "read_failed", detail=r.get("msg", ""))
+                lines.append(f"{name}：{r.get('msg') or '写请求发出前安全中止'}（未发送签到写请求，不触发当天熔断）")
                 ok = False
             else:
                 rec(name, "write_failed", code=r.get("code"), detail=r.get("msg", ""))
@@ -1496,7 +1534,7 @@ def cmd_doctor(args) -> int:
 
 CRON_MARK_BEGIN = "# >>> doubao-checkin >>>"
 CRON_MARK_END = "# <<< doubao-checkin <<<"
-CRON_TIMES = ("5 9 * * *", "35 9 * * *", "5 11 * * *", "5 15 * * *")
+CRON_TIMES = ("35 9 * * *",)
 
 
 def _cron_read() -> str:
@@ -1585,7 +1623,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--dry", action="store_true", help="只读预演，不发送领取请求")
     a.add_argument("--account", help="只处理某一个账号")
     a.add_argument("--interval", type=float, default=None, help="账号之间的间隔秒数（默认 10）")
-    a.add_argument("--refresh-checked", action="store_true", help="手动模式：今日已签账号也做一次只读核实并记流水（绝不重复领取）")
+    a.add_argument("--refresh-checked", action="store_true", help="手动模式：对已终态/熔断账号也做一次只读核实（绝不发送写请求）")
     a.set_defaults(func=cmd_run)
 
     a = sub.add_parser("report", help="看今天和最近 7 天的签到账本")

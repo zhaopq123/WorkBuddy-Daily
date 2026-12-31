@@ -66,7 +66,8 @@ STATUS_LABELS = {
     "already": "今日已签",
     "no_task": "无签到任务",
     "auth_expired": "登录失效",
-    "no_activity": "领取被拒(710010702)",
+    "no_activity": "风控冷却·今日停写(710010702)",
+    "risk_fused": "风控冷却·今日停写",
     "write_failed": "领取失败(不重试)",
     "write_unknown": "领取结果未知(不重试)",
     "detail_error": "面板异常(可重试)",
@@ -74,7 +75,7 @@ STATUS_LABELS = {
 OK_STATES = ("claimed", "already")
 
 MAX_BODY = 64 * 1024
-DOUBAO_SLOTS_DEFAULT = ((9, 5), (9, 35), (11, 5), (15, 5))
+DOUBAO_SLOTS_DEFAULT = ((9, 35),)
 _RUN_LOCK = threading.Lock()
 _STATE_LOCK = threading.RLock()
 _DC_CACHE = {}
@@ -559,7 +560,7 @@ def _passport_gen_qr(cj, opener) -> dict:
 # --------------------------------------------------------------------------
 
 def schedule_time_strings() -> list[str]:
-    """返回豆包配置的 HH:MM 时间点字符串列表（默认 09:05/09:35/11:05/15:05）。"""
+    """返回豆包配置的 HH:MM 时间点字符串列表（默认 09:35 单时点；显式空列表返回 [] 表示暂停）。"""
     dc = load_dc()
     settings = {}
     if dc is not None:
@@ -595,7 +596,7 @@ def schedule_time_strings() -> list[str]:
                         slots.append(t)
             except (ValueError, IndexError, TypeError):
                 continue
-    return sorted(slots) if slots else ["09:05", "09:35", "11:05", "15:05"]
+    return sorted(slots) if slots else ["09:35"]
 
 
 def doubao_slots() -> tuple:
@@ -739,7 +740,7 @@ def build_overview() -> dict:
                 "status": eff_st if enabled else "disabled",
                 "label": eff_label,
                 "enabled": enabled,
-                "terminal": bool(ent.get("terminal")),
+                "terminal": bool(eff_st in set(getattr(dc, "TERMINAL_STATES", ()))),
                 "attempts": ent.get("attempts", 0),
                 "last_at": last_at,
                 "detail": sanitize(str(ent.get("detail") or ""))[:200],
@@ -1729,7 +1730,7 @@ ACTION_LABELS = {"manual": "手动签到", "auto": "定时自动", "check": "只
 RESULT_LABELS = {
     "claimed": "签到成功", "already": "今日已签", "ready": "今日未签", "no_task": "无签到任务",
     "auth_expired": "登录失效", "read_failed": "查询失败", "write_failed": "领取失败",
-    "write_unknown": "结果未知", "no_activity": "领取被拒", "detail_error": "面板异常",
+    "write_unknown": "结果未知", "no_activity": "风控停写", "risk_fused": "风控停写", "detail_error": "面板异常",
 }
 
 
@@ -1836,7 +1837,7 @@ def account_detail(body: dict) -> tuple[int, dict]:
     for c in ov.get("calendar") or []:
         st_c = str((c.get("items") or {}).get(name) or "none")
         ok_states = {"claimed", "already"}
-        err_states = {"auth_expired", "write_failed", "write_unknown", "no_activity", "read_failed"}
+        err_states = {"auth_expired", "write_failed", "write_unknown", "no_activity", "risk_fused", "read_failed"}
         lvl = "lv3" if st_c in ok_states else ("err" if st_c in err_states else "lv0")
         cal_out.append({
             "date": c.get("date"), "day": str(c.get("date"))[8:], "status": st_c,

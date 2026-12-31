@@ -89,12 +89,12 @@ def should_merge_into_full(kind, full_running):
 
 
 def doubao_times():
-    """豆包定时时点（与 doubao_bridge.doubao_slots 同源，失败回退 09:05/09:35/11:05/15:05）。"""
+    """豆包定时时点（与 doubao_bridge.doubao_slots 同源，默认/失败回退 09:35 单时点）。"""
     try:
         import doubao_bridge
         return tuple((int(h), int(m)) for h, m in doubao_bridge.doubao_slots())
     except Exception:
-        return ((9, 5), (9, 35), (11, 5), (15, 5))
+        return ((9, 35),)
 
 
 DOUBAO_TIMES = doubao_times()

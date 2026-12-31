@@ -2611,7 +2611,7 @@
         return list.map((row) => {
           const st = (row.items || {})[acc.name] || "none";
           const ok = st === "claimed" || st === "already";
-          const err = ["auth_expired", "write_failed", "write_unknown", "no_activity"].includes(st);
+          const err = ["auth_expired", "write_failed", "write_unknown", "no_activity", "risk_fused"].includes(st);
           const cls = ok ? "cal-lv3" : (err ? "cal-err" : "cal-lv0");
           return { date: row.date, day: row.date.slice(8), cls: cls, tip: row.date + " · " + (labelMap[st] || st) };
         });
@@ -2640,7 +2640,7 @@
         const labelMap = { claimed: "已领取", already: "今日已签", ready: "今日未签", no_task: "无签到任务", auth_expired: "登录失效", read_failed: "查询失败", write_failed: "领取失败", write_unknown: "结果未知", disabled: "已停用", unchecked: "未处理" };
         return list.map((c) => {
           const ratio = c.total > 0 ? (c.done / c.total) : 0;
-          const hasErr = Object.keys(c.items || {}).some((k) => ["auth_expired", "write_failed", "write_unknown", "no_activity"].includes(c.items[k]));
+          const hasErr = Object.keys(c.items || {}).some((k) => ["auth_expired", "write_failed", "write_unknown", "no_activity", "risk_fused"].includes(c.items[k]));
           let cls = "cal-lv0";
           if (c.total === 0 || c.done === 0) cls = hasErr ? "cal-err" : "cal-lv0";
           else if (ratio >= 1) cls = "cal-lv3";
@@ -3013,7 +3013,7 @@
           if (evs.length) {
             const claimed = evs.filter((e) => e.result === "claimed");
             const already = evs.filter((e) => e.result === "already");
-            const failed = evs.filter((e) => ["auth_expired", "write_failed", "write_unknown", "no_activity"].includes(e.result));
+            const failed = evs.filter((e) => ["auth_expired", "write_failed", "write_unknown", "no_activity", "risk_fused"].includes(e.result));
             if (failed.length && !claimed.length) {
               kind = "err"; badge = "未完成"; mainText = failed[0].msg || "签到未完成，请检查登录态";
             } else if (claimed.length) {

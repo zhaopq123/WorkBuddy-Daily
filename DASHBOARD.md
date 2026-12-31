@@ -179,7 +179,7 @@ exec python3 scheduler.py >> logs/scheduler.out.log 2>&1
   - **Cookie 导入**：弹窗提供一键复制的提取代码指引（在已登录豆包官网的浏览器控制台执行复制 `document.cookie`），填备注名粘贴后只读校验入库。
 - **去重与命名**：按 `uid`（或手机号哈希 `account_key`）去重；同账号重登原地更新 Cookie 并保留备注名与设备 `seed`；明文手机号不写入配置文件。
 - **赠送额度与签到明细**：详情页实时查询官方额度面板，展示当前可用赠送额度（区别于含已消耗的累计获得）、套餐名、赠送批次明细（默认未用完优先按到期升序，可勾选显示已用完）、签到流水与阶段奖励进度。
-- **签到与定时分工**：定时签到由项目内统一调度器 `wbdaily`（`scheduler.py`）在独立轨道按设定时间点严格触发（默认 `09:05 / 09:35 / 11:05 / 15:05`，页面修改约 10 秒生效，空列表暂停）；以独立子进程执行 `doubao_bridge.py --run-scheduled`（`manual=False`，不带 `--refresh-checked`），不碰 WorkBuddy Token。手动「立即签到」带 `manual=True` 与只读核实参数：未签才领、已签只读核实不重复领取，每号每天最多 1 次写、写失败当天不重试。「刷新积分与状态」与「只读查询」只读官方面板，绝不领取。
+- **签到与定时分工**：定时签到由项目内统一调度器 `wbdaily`（`scheduler.py`）在独立轨道按设定时间点严格触发（默认 `09:35` 单时点，页面修改约 10 秒生效，空列表暂停）；以独立子进程执行 `doubao_bridge.py --run-scheduled`（`manual=False`，不带 `--refresh-checked`），不碰 WorkBuddy Token。领取写走真浏览器页内官方签名模块 `doubao_browser_sign.mjs`（由 `doubao_core.py` 经 proot 调 Node + Chrome 执行，`msToken` 预热 + `bdms` 原生 `a_bogus` 签名 + 写后 `detail` 复查），每号每天最多 1 次写。触发 `710010702`（`risk_fused`）或写失败/结果未知后当天自动与手动均硬熔断不再写（手动「立即签到」对已终态账号只做只读核实并提示熔断保护）；写前安全中止记 `read_failed` 不熔断。「刷新积分与状态」与「只读查询」只读官方面板，绝不领取。
 - **相关接口与设置**：`POST /api/doubao/schedule`（保存时间点）、`POST /api/doubao/account-detail`（详情聚合，`refresh` 实时只读拉面板）、`POST /api/doubao/events`（签到事件流）、`GET /api/token-renewal`（续期状态）；`DOUBAO_SMS_TYPE`（默认 `24`）可覆盖短信 `type`。
 - 注意：豆包会话 Cookie 无长期 refresh token，过期失效后页面会红标提醒重新登录；所有 `/api/doubao/*` 接口均走统一 CSRF 写保护与可选 `WBDASH_TOKEN` 鉴权，Cookie/token 在日志与接口中一律脱敏或不下发。
 
