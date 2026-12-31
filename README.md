@@ -40,6 +40,7 @@ WorkBuddy 签到 / 积分 / 成长任务 · 豆包天天领额度与批次明细
 - **签到操作中心**：手动签到、伙伴旅行、抽奖、盲盒、连签兑换、补签卡、礼包补偿、徽章，以及一键日常 / 一键领奖 / 全流程执行；支持选全部账号或指定账号，顶部固定执行回执实时显示结果、耗时与完成时间。
 - **账号详情**：积分与连签 KPI、积分趋势、套餐批次与到期明细、签到活动、成长任务进度、Token 到期状态与历史运行记录。
 - **Token 自动续期（`token_renewal.py`）**：Refresh Token 剩余有效期 ≤ 阈值（默认 7 天，可在「设置」页修改）自动续期，并支持定期轮换保底；每日 08:55 自动检查，也可手动「立即检查续期」，续期流水完整可查。
+- **豆包会话心跳保活**：基于官方 CLI 同源 `security_token_beat` 接口续服务端会话活跃期（Cookie 文本不变）；默认每 6 天（144h）一次、设置页可切 1/2/3/6 天；内置 10 分钟最小间隔、失败不重试、限流冷却 24h、死号跳过与告警去重护栏。
 
 ### 3. 豆包「天天领额度」签到与赠送额度明细（内置 `doubao_core.py`）
 - **多方式登录添加**（弹窗三标签）：
@@ -54,7 +55,7 @@ WorkBuddy 签到 / 积分 / 成长任务 · 豆包天天领额度与批次明细
 - **多账号排程与预热浏览器链路**：定时时间点可在页面直接增删（保存约 10 秒生效，支持空列表暂停），默认 **`08:00` 单时点**（与 WB 补签相互独立严格触发）。签到写请求走 **vivo 常驻预热真浏览器链路**：优先复用 `doubao_sign_worker.mjs` 中该账号独立的 Chrome 进程与页面会话（预热已完成 UID/`msToken`/`bdms` 就绪），页内只读 `detail` 确认未签后单次发 `landing/checkin`，由官方 `bdms` 自动签 `a_bogus`，写后只读 `detail` 复核已签才算 `claimed`；Worker 未连接时回退单次冷启动脚本 `doubao_browser_sign.mjs`。
 - **风控与写安全策略（2026-12-31 按用户指令取消当天硬熔断）**：`710010702`（`risk_fused`）、写失败、结果未知只记状态、不锁当天，下一个排程时点或手动点击可继续尝试；终态仅保留 `claimed`/`already`/`no_task`/`auth_expired`。仍保留硬安全闸：Fetch 出口强制 `a_bogus`+`msToken` 双齐才放行（缺任一本地 `failRequest` 掐死、0 字节外发）、单次运行最多放行 1 个签到写、错 UID 拒绝、客户端超时先 `/cancel` 撤销放行闸并按 `dispatched_total` 对账确认未发（绝不盲发双写）。Worker 只监听 `127.0.0.1` 且强制 Bearer 鉴权，Cookie 不落盘；上限同时 2 个 Chrome，单 Chrome 闲置 5 分钟回收、Worker 闲置 10 分钟退出。
 - **手动签到安全核实**：对今日已签账号点「立即签到」只做实时只读核实并回报明确回执（如「已核实今日已签，奖励已入账」），**绝不重复领取**。
-- **滑动续期与失效提醒**：自动捕获上游 `Set-Cookie` 滑动续期 Cookie 并安全回写（线程级隔离防串号）；识别登录失效自动标红提醒。
+- **会话心跳与失效提醒**：默认每 6 天通过官方 passport `security_token_beat` 心跳保活服务端会话（上游业务接口实测通常不重发 `sessionid`/`sid_guard`，滑动 Cookie 捕获仅作辅助）；识别登录失效自动标红提醒。
 
 ### 4. 记录与日志（四合一）
 侧边栏「记录与日志」一个入口四个 Tab：**签到流水**（两平台合并，可按平台/账号筛选）、**续期流水**（Token/Cookie 自动与手动续期记录）、**任务运行**（调度任务历史）、**排程与日志**（调度器状态、下次运行倒计时、在线日志查看）。
@@ -130,6 +131,8 @@ python workbuddy_daily.py --refresh        # 仅刷新所有账号 Token
 python workbuddy_daily.py --only 2         # 只跑第 2 个账号（严格校验序号范围）
 python scheduler.py --print-plan           # 打印后续排程
 python token_renewal.py --run-check        # 执行一次 Token 自动续期检查
+python token_renewal.py --run-beat         # 按设定间隔（默认 6 天）执行一轮豆包会话心跳保活
+python token_renewal.py --run-beat-now     # 立即执行一次豆包心跳（仍受单号 10 分钟最小间隔约束）
 ```
 
 ### 配置项
@@ -152,7 +155,7 @@ python token_renewal.py --run-check        # 执行一次 Token 自动续期检�
 | `workbuddy_daily.py` | WorkBuddy 主脚本：续期、查询、签到、成长任务、互动玩法、自动领奖、推送 |
 | `doubao_core.py` | 内置豆包核心模块：官方接口查询、签到与账本、额度面板解析、事件流记录 |
 | `doubao_bridge.py` | 豆包 Web 桥接：登录（扫码/短信/Cookie/扫码桥代理）、账号管理、排程保存、签到执行、详情聚合 |
-| `token_renewal.py` | WorkBuddy Refresh Token 自动续期与续期流水管理 |
+| `token_renewal.py` | WorkBuddy Refresh Token 自动续期、豆包 `security_token_beat` 会话心跳保活与续期流水管理 |
 | `dashboard_server.py` | 看板 HTTP 服务：页面、API、静态资源 gzip、CSRF 与访问令牌保护 |
 | `dashboard.html` | 单文件前端应用（Vue 3 + Element Plus + Chart.js，全本地依赖） |
 | `scheduler.py` | 轻量统一调度器（带超时看门狗、补算与并发互斥） |

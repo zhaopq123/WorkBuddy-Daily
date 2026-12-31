@@ -956,13 +956,13 @@
             </div>
 
             <div class="panel v3-panel" style="margin-bottom:0">
-              <div class="panel-head"><h3>续期流水</h3><span class="panel-hint">自动与手动续期记录（含豆包 Cookie 滑动续期捕获）</span></div>
+              <div class="panel-head"><h3>续期流水</h3><span class="panel-hint">WB Token 轮换与豆包会话心跳记录（心跳不改 Cookie 文本，续的是服务端会话活跃期）</span></div>
               <div class="v3-table-wrap" v-if="renewData">
                 <el-table :data="renewData.logs" size="default" class="v3-table" max-height="480" empty-text="暂无续期流水，到达续期条件或手动执行后会记录在这里">
                   <el-table-column label="时间" width="165"><template v-slot:default="s"><span class="mono">{{ String(s.row.ts || '').replace('T', ' ').slice(0, 19) }}</span></template></el-table-column>
                   <el-table-column label="平台" width="85"><template v-slot:default="s"><span class="plat-mini-tag" :class="s.row.platform === 'wb' ? 'wb' : 'db'">{{ s.row.platform === 'wb' ? 'WB' : '豆包' }}</span></template></el-table-column>
                   <el-table-column prop="account" label="账号" min-width="110"></el-table-column>
-                  <el-table-column label="类型" width="110"><template v-slot:default="s"><span>{{ s.row.kind === 'cookie_slide' ? 'Cookie 滑动续期' : (s.row.kind === 'manual' ? '手动触发' : '定时自动') }}</span></template></el-table-column>
+                  <el-table-column label="类型" width="120"><template v-slot:default="s"><span>{{ s.row.kind === 'cookie_slide' ? 'Cookie 滑动续期' : (s.row.kind === 'beat_auto' ? '心跳保活·自动' : (s.row.kind === 'beat_manual' ? '心跳保活·手动' : (s.row.kind === 'manual' ? '手动触发' : '定时自动'))) }}</span></template></el-table-column>
                   <el-table-column label="结果" width="90"><template v-slot:default="s"><span class="v3-pill" :class="s.row.ok ? 'ok' : 'err'">{{ s.row.ok ? '成功' : '失败' }}</span></template></el-table-column>
                   <el-table-column label="说明" min-width="260" show-overflow-tooltip><template v-slot:default="s"><span>{{ s.row.reason ? s.row.reason + ' · ' : '' }}{{ s.row.msg }}</span></template></el-table-column>
                 </el-table>
@@ -1425,10 +1425,15 @@
                 <div class="panel v3-panel" style="margin-bottom:0">
                   <div class="panel-head"><h3>登录态与自动续期</h3></div>
                   <div class="v3-info-list">
-                    <div><span>Cookie 状态</span><span :style="{ color: dbCurrentRow.last_state === 'auth_expired' ? 'var(--el-color-danger)' : 'var(--el-color-success)', fontWeight: 500 }">{{ dbCurrentRow.last_state === 'auth_expired' ? '已失效，需重登' : '正常有效' }}</span></div>
+                    <div><span>Cookie 状态</span><span :style="{ color: dbCurrentRow.last_state === 'auth_expired' ? 'var(--el-color-danger)' : 'var(--el-color-success)', fontWeight: 500 }">{{ dbCurrentRow.last_state === 'auth_expired' ? '已失效，需重登（已暂停心跳）' : '正常有效' }}</span></div>
                     <div><span>最近验证时间</span><span class="mono">{{ fmtDbTimeShort(dbCurrentRow.last_verified_at) }}</span></div>
                     <div><span>Cookie 更新时间</span><span class="mono">{{ fmtDbTimeShort(dbCurrentRow.cookie_updated_at) }}</span></div>
-                    <div><span>自动保活方式</span><span>定时/手动请求捕获上游滑动续期 Cookie</span></div>
+                    <div><span>心跳保活状态</span><span :style="{ color: dbCurrentRow.last_beat_at ? (dbCurrentRow.last_beat_ok ? 'var(--el-color-success)' : 'var(--el-color-warning)') : 'var(--app-muted)' }">{{ !dbCurrentRow.last_beat_at ? '尚未执行过心跳' : (dbCurrentRow.last_beat_ok ? ('正常 · 最近成功 ' + fmtDbTimeShort(dbCurrentRow.last_beat_ok_at || dbCurrentRow.last_beat_at)) : ('上次未通过：' + (dbCurrentRow.last_beat_msg || '已自动退避'))) }}</span></div>
+                    <div><span>自动保活方式</span><span>官方会话心跳（默认每 6 天自动一次；间隔内不重复打）</span></div>
+                  </div>
+                  <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+                    <el-button size="small" type="primary" plain :loading="dbBeatRunning" @click="runDoubaoHeartbeat">立即心跳保活</el-button>
+                    <el-button size="small" link type="primary" @click="go('records', 'renew')">查看续期流水</el-button>
                   </div>
                 </div>
               </div>
@@ -1472,6 +1477,35 @@
               <el-button size="small" :loading="renewRunning" @click="runRenewalNow(false)">立即检查一次</el-button>
             </div>
             <div style="font-size:12px;color:var(--app-sub);margin-top:10px">说明：刷新即轮换旧 RT，严格走令牌池锁串行执行，失败不连续重试。每次结果记录在「记录与日志 → 续期流水」。</div>
+          </div>
+
+          <div class="panel v3-panel">
+            <div class="panel-head">
+              <h3>会话心跳保活（豆包）</h3>
+              <span class="panel-hint">官方 CLI 同源 security_token_beat · 续服务端会话活跃期，不改 Cookie 文本、不领积分</span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:18px;align-items:center">
+              <div style="display:flex;align-items:center;gap:8px">
+                <el-switch :model-value="renewSettings.db_beat_enabled" @change="setDbBeatFlag" />
+                <span style="font-size:13px">开启自动心跳</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;font-size:13px">
+                <span>间隔</span>
+                <el-radio-group :model-value="renewSettings.db_beat_interval_hours" size="small" @change="setDbBeatInterval">
+                  <el-radio-button :value="24">1 天</el-radio-button>
+                  <el-radio-button :value="48">2 天</el-radio-button>
+                  <el-radio-button :value="72">3 天</el-radio-button>
+                  <el-radio-button :value="144">6 天（默认）</el-radio-button>
+                </el-radio-group>
+              </div>
+              <el-button size="small" type="primary" plain :loading="dbBeatRunning" @click="runDoubaoHeartbeat">立即心跳保活</el-button>
+              <el-button size="small" link type="primary" @click="go('records', 'renew')">查看续期流水</el-button>
+            </div>
+            <div style="font-size:12px;color:var(--app-sub);margin-top:10px">
+              为什么低频就够：豆包会话期实测约 2–4 周（14–30 天），默认 6 天一次（一个月约 5 次）对 2 周有 2 倍多冗余、对 30 天有 5 倍冗余。调度每 4 小时只做一次本地「到没到点」检查（不发任何网络请求），按每号上次成功时间往后推，实际间隔在 6 天 0 分到 6 天 4 小时间自然浮动。
+              「6 天一次」只管健康时的保活间隔：若某次失败绝不傻等 6 天——网络失败顺延至下一轮本地检查（≥4h 后）再试且不立即连发，被服务端拒绝退避 12 小时并推送提醒。
+              防风控护栏：失败当轮绝不重试；单号 10 分钟内绝不发第二次（含手动连点与服务重启）；触发限流立即停本轮并全局冷却 24 小时；登录失效/停用号自动跳过；号间随机错开。
+            </div>
           </div>
 
           <div class="panel">
@@ -1892,7 +1926,8 @@
         renewSaving: false,
         renewRunning: false,
         renewLastResult: "",
-        renewSettings: { wb_auto_enabled: true, wb_renew_days: 7, wb_max_interval_days: 10 },
+        dbBeatRunning: false,
+        renewSettings: { wb_auto_enabled: true, wb_renew_days: 7, wb_max_interval_days: 10, db_beat_enabled: true, db_beat_interval_hours: 144 },
         error: "",
         overview: null,
         nowMs: Date.now(),
@@ -3938,6 +3973,51 @@
       setRenewFlag(val) {
         this.renewSettings.wb_auto_enabled = !!val;
         this.saveRenewSettings();
+      },
+      setDbBeatFlag(val) {
+        this.renewSettings.db_beat_enabled = !!val;
+        this.saveRenewSettings();
+      },
+      setDbBeatInterval(val) {
+        this.renewSettings.db_beat_interval_hours = Number(val) || 144;
+        this.saveRenewSettings();
+      },
+      async runDoubaoHeartbeat() {
+        if (this.dbBeatRunning) return;
+        this.dbBeatRunning = true;
+        this.$message.info("正在发送豆包会话心跳（号间会错开 5–12 秒防并发），请稍候…");
+        try {
+          const resp = await apiFetch("/api/token-renewal/run", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ platform: "doubao", force: true }), cache: "no-store"
+          }, 120000);
+          const data = await resp.json();
+          const text = data.message || (data.ok ? "心跳保活完成" : "心跳未全部通过");
+          if (data.ok) this.$message.success(text);
+          else this.$message.warning(text);
+          this.renewLastResult = text;
+          if (this.route.name === "doubao_account" && this.route.dbName) {
+            this.dbReceipt = {
+              kind: data.ok ? "ok" : "warn", badge: "心跳保活",
+              text: text, lines: [],
+              time: new Date().toLocaleTimeString("zh-CN", { hour12: false }), duration: ""
+            };
+            // 只读本地状态刷新（local_only=true，不再向豆包多发任何请求）
+            try {
+              const r0 = await apiFetch("/api/doubao/account-detail", {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name: this.route.dbName, refresh: false, local_only: true }), cache: "no-store"
+              }, 10000);
+              const d0 = await r0.json();
+              if (d0 && d0.ok && d0.name === this.route.dbName) this.dbDetail = d0;
+            } catch (e0) {}
+          }
+          await this.loadRenewal();
+        } catch (e) {
+          this.$message.warning("心跳请求异常：" + ((e && e.message) || e));
+        } finally {
+          this.dbBeatRunning = false;
+        }
       },
       async saveRenewSettings() {
         if (this.renewSaving) return;

@@ -50,7 +50,7 @@ ROTATE_INTERVAL_SECONDS = 3600
 # 连续在 23:30 / 07:00 杀掉跑到账号3的全流程）。
 # 2026-12-16 曾出现全流程卡死在网络读（线程阻塞 unix_stream_read_generic），
 # 而 launch() 会因「全流程仍在运行」永久跳过后续补签，故这里仍需兜底上限。
-MAX_RUNTIME = {"full": 45 * 60, "retry": 5 * 60, "buddy": 3 * 60, "doubao": 10 * 60, "token_renew": 5 * 60}
+MAX_RUNTIME = {"full": 45 * 60, "retry": 5 * 60, "buddy": 3 * 60, "doubao": 10 * 60, "token_renew": 5 * 60, "doubao_beat": 20 * 60}
 # 到点任务若因并发保护（手动查询/操作刚好在跑）启动失败，在此宽限期内继续重试；
 # 超过宽限期仍无法启动才放弃，避免整点全流程被一次手动查询撞掉。
 LAUNCH_GRACE_SECONDS = 5 * 60
@@ -100,6 +100,17 @@ def doubao_times():
 DOUBAO_TIMES = doubao_times()
 
 
+BEAT_MINUTE = 23  # 本地到期检查固定在每 4h 的 :23，避开补签整 10 分、Buddy :05/:25/:45 与 08:55 续期
+BEAT_CHECK_TIMES = tuple((h, BEAT_MINUTE) for h in range(0, 24, 4))
+
+
+def beat_times():
+    """豆包心跳本地到期检查时点（固定每 4h 醒一次，纯本地判断 0 外网）；
+    实际是否发心跳由 token_renewal.run_doubao_heartbeat 按每号 last_beat_ok_at 与设定间隔（默认 144h 即 6 天，可设 2–168h）决定，
+    因此 8/12/24/48h 等长间隔都支持，且实际间隔随上次成功时间自然浮动，不卡死板整点。"""
+    return BEAT_CHECK_TIMES
+
+
 def jobs_at(now):
     """返回 now 这一分钟应触发的任务：[(kind, label, args)]。纯函数，便于测试。
 
@@ -120,6 +131,8 @@ def jobs_at(now):
         jobs.append(("doubao", "豆包签到", ["--doubao-run"]))
     if hm == (8, 55):
         jobs.append(("token_renew", "Token 自动续期检查", []))
+    if hm in beat_times():
+        jobs.append(("doubao_beat", "豆包心跳保活", []))
     return jobs
 
 
@@ -154,6 +167,10 @@ def upcoming_runs(now=None, limit=6):
     if db_times:
         next_doubao = min(next_at(hm) for hm in db_times)
         items.append((next_doubao, "doubao", "豆包签到"))
+    b_times = beat_times()
+    if b_times:
+        next_beat = min(next_at(hm) for hm in b_times)
+        items.append((next_beat, "doubao_beat", "豆包心跳保活"))
     items.sort(key=lambda item: item[0])
     return [{"time": at.strftime("%Y-%m-%d %H:%M"), "kind": kind, "label": label}
             for at, kind, label in items[:limit]]
@@ -239,8 +256,9 @@ def launch(kind, label, args, running, quiet=False):
             if not quiet:
                 _log("SKIP %s: 全流程正在运行 pid=%s" % (label, full.pid))
             return False
-    # 豆包子进程走 doubao_bridge.py 独立运行，不占 WB token 池；用跨进程锁与手动豆包任务互斥
-    if kind != "doubao" and external_task_running():
+    # 豆包签到/豆包心跳均不占 WB token 池，不被 WB workbuddy_daily.py 在跑而跳过；
+    # 豆包心跳本身有独立非阻塞互斥锁 + 单号最小间隔硬闸，与豆包签到写口也完全解耦。
+    if kind not in ("doubao", "doubao_beat") and external_task_running():
         if not quiet:
             _log("SKIP %s: 检测到其它 workbuddy_daily.py 正在运行" % label)
         return False
@@ -248,6 +266,8 @@ def launch(kind, label, args, running, quiet=False):
         cmd = [sys.executable, os.path.join(BASE, "doubao_bridge.py"), "--run-scheduled"]
     elif kind == "token_renew":
         cmd = [sys.executable, os.path.join(BASE, "token_renewal.py"), "--run-check"]
+    elif kind == "doubao_beat":
+        cmd = [sys.executable, os.path.join(BASE, "token_renewal.py"), "--run-beat"]
     else:
         cmd = [RUN_SH] + list(args)
     try:

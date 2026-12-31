@@ -806,6 +806,11 @@ def build_overview() -> dict:
                 "added_at": a.get("added_at") or "",
                 "cookie_updated_at": a.get("cookie_updated_at") or a.get("updated_at") or a.get("added_at") or "",
                 "last_verified_at": a.get("last_verified_at") or "",
+                "last_beat_at": a.get("last_beat_at") or "",
+                "last_beat_ok": a.get("last_beat_ok"),
+                "last_beat_ok_at": a.get("last_beat_ok_at") or "",
+                "last_beat_msg": a.get("last_beat_msg") or "",
+                "beat_fail_streak": a.get("beat_fail_streak") or 0,
             })
         ledger_cache = {day: ledger}
 

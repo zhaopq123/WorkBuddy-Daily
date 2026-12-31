@@ -1290,7 +1290,10 @@ class Handler(BaseHTTPRequestHandler):
                     except ValueError as exc:
                         self._json({"ok": False, "error": str(exc)}, 400)
                 else:
-                    res = token_renewal.run_wb_renewal(force=bool(body.get("force")), source="manual")
+                    if str(body.get("platform") or "wb") == "doubao":
+                        res = token_renewal.run_doubao_heartbeat(force=bool(body.get("force")), source="manual", jitter_max=0.0)
+                    else:
+                        res = token_renewal.run_wb_renewal(force=bool(body.get("force")), source="manual")
                     self._json(res, 200 if res.get("ok") else 207)
                 return
             elif path.startswith("/api/doubao/"):
