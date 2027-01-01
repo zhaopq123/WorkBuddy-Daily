@@ -285,13 +285,13 @@ class CoreAndPlatformRound2Tests(unittest.TestCase):
         self.assertEqual(2, len(tokens))  # old + new；坏值条目被跳过且不崩溃
         self.assertIn(at, tokens)
 
-    def test_scheduler_status_returns_full_8_slot_plan_including_token_renew(self):
+    def test_scheduler_status_returns_full_9_slot_plan_including_retry_and_token_renew(self):
         with mock.patch.object(ds, "PID_FILE", "/nonexistent/scheduler.pid"):
             st = ds.scheduler_status()
         kinds = [x["kind"] for x in st["schedule"]]
-        self.assertEqual(8, len(st["schedule"]))
+        self.assertEqual(9, len(st["schedule"]))
         self.assertEqual(3, kinds.count("full"))
-        self.assertEqual({"full", "retry", "buddy", "doubao", "doubao_beat", "token_renew"}, set(kinds))
+        self.assertEqual({"full", "retry", "buddy", "doubao", "doubao_retry", "doubao_beat", "token_renew"}, set(kinds))
 
     def test_run_sh_is_self_locating_and_not_hardcoded(self):
         txt = (ROOT / "run.sh").read_text(encoding="utf-8")

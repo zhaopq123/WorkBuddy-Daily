@@ -508,7 +508,7 @@
           <span v-if="schedulerPid" class="mono">PID {{ schedulerPid }}</span>
         </div>
         <div class="foot-line">
-          <span>v{{ meta.version || '3.2.1' }}</span>
+          <span>v{{ meta.version || '3.3.0' }}</span>
           <span>·</span>
           <span>已运行 {{ fmtDuration(overview && overview.server_uptime_sec) }}</span>
         </div>
@@ -1540,7 +1540,7 @@
           <div class="panel" style="margin-bottom:0">
             <div class="panel-head"><h3>关于</h3></div>
             <el-descriptions :column="2" border size="small">
-              <el-descriptions-item label="版本">{{ meta.version || '3.2.1' }}</el-descriptions-item>
+              <el-descriptions-item label="版本">{{ meta.version || '3.3.0' }}</el-descriptions-item>
               <el-descriptions-item label="服务地址">{{ meta.host }}:{{ meta.port }}</el-descriptions-item>
               <el-descriptions-item label="已运行">{{ fmtDuration(overview && overview.server_uptime_sec) }}</el-descriptions-item>
               <el-descriptions-item label="数据源">state/dashboard_history.jsonl</el-descriptions-item>
@@ -3925,17 +3925,17 @@
       schedKindLabel(kind) {
         const map = {
           full: "全流程", retry: "补签检查", buddy: "Buddy 巡检",
-          doubao: "豆包签到", doubao_beat: "豆包心跳保活", token_renew: "Token 续期检查"
+          doubao: "豆包签到", doubao_retry: "豆包补签检查", doubao_beat: "豆包心跳保活", token_renew: "Token 续期检查"
         };
         return map[kind] || kind || "";
       },
       schedKindType(kind) {
         if (kind === "full") return "success";
-        if (kind === "doubao" || kind === "doubao_beat") return "primary";
+        if (kind === "doubao" || kind === "doubao_retry" || kind === "doubao_beat") return "primary";
         if (kind === "token_renew") return "info";
         return "warning";
       },
-      schedKindIsDoubao(kind) { return kind === "doubao" || kind === "doubao_beat"; },
+      schedKindIsDoubao(kind) { return kind === "doubao" || kind === "doubao_retry" || kind === "doubao_beat"; },
       fmtEventTime(ts) {
         const s = String(ts || "").replace("T", " ");
         return s.length >= 19 ? s.slice(5, 19) : s;

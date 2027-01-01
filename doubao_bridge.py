@@ -793,6 +793,12 @@ def build_overview() -> dict:
             # reward 语义严格限定为「今日已实际入账的奖励」：只有今天已签/已领取的账号才回退展示面板里的今日奖励面额；
             # 未签账号的面额（today_reward）只通过 live_panel 供详情页展示「今日签到后可领」，不得在总览标成已入账。
             done_today = eff_st in OK_STATES
+            # 两处进度各有时间戳：谁更新用谁（实时面板点击查询后 pane 更新；今日签到写账本后 ledger 更新），避免旧值盖新值
+            _panel_fresh = str(a.get("live_panel_at") or "") > str(ent.get("last_at") or "")
+            _panel_cd = live_panel.get("continuous_days")
+            _panel_ta = live_panel.get("progress_total")
+            _panel_av = live_panel.get("available_total")
+            _panel_td = live_panel.get("total_days")
             ent_reward = ent.get("reward")
             if ent_reward is not None:
                 reward_val = ent_reward
@@ -809,11 +815,11 @@ def build_overview() -> dict:
                 "attempts": ent.get("attempts", 0),
                 "last_at": last_at,
                 "detail": sanitize(str(ent.get("detail") or ""))[:200],
-                "continuous_days": live_panel.get("continuous_days") if live_panel.get("continuous_days") is not None else ent.get("continuous_days"),
-                "total_amount": live_panel.get("progress_total") if live_panel.get("progress_total") is not None else ent.get("total_amount"),
+                "continuous_days": (_panel_cd if _panel_fresh and _panel_cd is not None else (ent.get("continuous_days") if ent.get("continuous_days") is not None else _panel_cd)),
+                "total_amount": (_panel_ta if _panel_fresh and _panel_ta is not None else (ent.get("total_amount") if ent.get("total_amount") is not None else _panel_ta)),
                 "reward": reward_val,
-                "available_total": live_panel.get("available_total") if live_panel.get("available_total") is not None else ent.get("available_total"),
-                "total_days": live_panel.get("total_days") if live_panel.get("total_days") is not None else ent.get("total_days"),
+                "available_total": (_panel_av if _panel_fresh and _panel_av is not None else (ent.get("available_total") if ent.get("available_total") is not None else _panel_av)),
+                "total_days": (_panel_td if _panel_fresh and _panel_td is not None else (ent.get("total_days") if ent.get("total_days") is not None else _panel_td)),
                 "live_panel_at": a.get("live_panel_at") or "",
                 "added_at": a.get("added_at") or "",
                 "cookie_updated_at": a.get("cookie_updated_at") or a.get("updated_at") or a.get("added_at") or "",
@@ -1668,7 +1674,8 @@ def run_checkin(body: dict) -> tuple[int, dict]:
         return 400, {"ok": False, "error": "账号备注名不能以「-」开头"}
     dry = bool(body.get("dry"))
     manual = body.get("manual", True) is not False
-    refresh_checked = bool(body.get("refresh_checked", manual)) and not dry
+    retry_only = bool(body.get("retry_only")) and not dry
+    refresh_checked = bool(body.get("refresh_checked", manual)) and not dry and not retry_only
 
     # 校验指定账号是否存在（提前给出明确报错，不空跑）
     if name:
@@ -1686,6 +1693,8 @@ def run_checkin(body: dict) -> tuple[int, dict]:
         args.append("--dry")
     if refresh_checked:
         args.append("--refresh-checked")
+    if retry_only:
+        args.append("--retry-pending")
     if name:
         args += ["--account", name]
     try:
@@ -2375,8 +2384,12 @@ def read_logs(lines: int = 80) -> dict:
 def main_cli(argv=None) -> int:
     """供 WorkBuddy scheduler.py 以独立子进程调用（不经 workbuddy_daily.py，不碰 WB token）。"""
     args = list(sys.argv[1:] if argv is None else argv)
-    if "--run-scheduled" in args:
-        code, res = run_checkin({"timeout": 480, "manual": False})
+    if "--run-scheduled" in args or "--run-scheduled-retry" in args:
+        retry_only = "--run-scheduled-retry" in args
+        body = {"timeout": 480 if not retry_only else 360, "manual": False}
+        if retry_only:
+            body["retry_only"] = True
+        code, res = run_checkin(body)
         out = res.get("out") or ""
         if out:
             print(out, flush=True)
@@ -2385,7 +2398,7 @@ def main_cli(argv=None) -> int:
             return 0
         print(res.get("message") or res.get("error") or "", flush=True)
         return 0 if (code == 200 and res.get("ok")) else 1
-    print("用法: python doubao_bridge.py --run-scheduled", flush=True)
+    print("用法: python doubao_bridge.py --run-scheduled | --run-scheduled-retry", flush=True)
     return 2
 
 

@@ -1,7 +1,7 @@
 // 豆包签到「常驻预热浏览器」worker（只在 vivo proot Ubuntu 内运行）。
 // 架构：按账号独立的 Chrome 进程 + 直连页面 WebSocket（与已验证可用的 doubao_browser_sign.mjs / sms_worker 同模型），
 //       进程与 profile 目录物理隔离 Cookie；每个账号会话只冷启动一次，后续复用已就绪页面与 msToken/bdms。
-// 资源约束：最多同时保留 MAX_CHROME=2 个 Chrome（超出按最久未用淘汰）；单 Chrome 闲置 5 分钟自动关闭清理；
+// 资源约束：只保留 MAX_CHROME=1 个 Chrome（换账号先销毁旧 Chrome 再起新的，手机内存有限同时多开会拖慢到超时）；单 Chrome 闲置 5 分钟自动关闭清理；
 //           整个 worker 连续 10 分钟无任何 warm/sign 请求自动退出并清理全部资源。
 // 安全硬约束：
 // 1) HTTP 只监听 127.0.0.1，强制 Authorization: Bearer <token>；token 由 0600 临时文件读入后立即删除；
@@ -76,7 +76,7 @@ if (!token || token.length < 16) process.exit(2);
 
 const WORKER_IDLE_MS = Math.max(120000, Number(argVal('--idle-ms', '600000')) || 600000);
 const CHROME_IDLE_MS = 5 * 60 * 1000;
-const MAX_CHROME = 2;
+const MAX_CHROME = 1;
 const TAG = String(argVal('--tag', 'default'));
 const STATE_FILE = String(argVal('--state-file', ''));
 

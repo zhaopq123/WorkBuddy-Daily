@@ -1554,6 +1554,7 @@ def cmd_run(args) -> int:
     last_write_end = [0.0]
 
     run_source = "check" if args.dry else (os.environ.get("DB_RUN_SOURCE") or "auto")
+    retry_mode = bool(getattr(args, "retry_pending", False))
 
     def rec(name: str, state: str, **extra):
         if not args.dry:
@@ -1589,22 +1590,69 @@ def cmd_run(args) -> int:
                 continue
             _ent = ledger["accounts"].get(_a.get("name") or "")
             _st = str((_ent or {}).get("status") or "")
+            if retry_mode and _st in ("claimed", "already", "no_task", "risk_fused", "write_failed", "write_unknown"):
+                continue
             if _st not in TERMINAL_STATES:
                 candidates.append(_a)
         if candidates:
             import threading as _th
-            _th.Thread(target=lambda: warm_sign_accounts(candidates, settings), daemon=True).start()
+            # 只预热首个待处理账号（worker 单 Chrome，多预热在切换账号时会被淘汰重建，反而浪费冷启动时间）
+            _first = candidates[:1]
+            _th.Thread(target=lambda: warm_sign_accounts(_first, settings), daemon=True).start()
 
+    RETRY_SKIP_STATES = ("claimed", "already", "no_task", "risk_fused", "write_failed", "write_unknown")
     for acct in accounts:
         name = acct.get("name") or "?"
         if acct.get("enabled") is False:
             lines.append(f"{name}：已停用（跳过自动与手动签到，可在看板重新启用）")
             continue
-        ent = ledger["accounts"].get(name)
+        seed = seed_for(acct)
         refresh_checked = bool(getattr(args, "refresh_checked", False)) and not args.dry
-        is_terminal_acct = bool(ent and str(ent.get("status") or "") in TERMINAL_STATES)
+        ent = ledger["accounts"].get(name)
+        ent_status = str((ent or {}).get("status") or "")
+        # 自动补签模式：只处理尚未成功且当天未尝试写入的账号；已领取/已签/已尝试写（风控或失败）一律让过，避免重复写
+        if retry_mode and ent_status in RETRY_SKIP_STATES:
+            continue
+        # 自愈：账本记录登录失效，但 HTTP 只读复核能正常读到任务面板（旧版误判或用户已重新登录）→ 纠正误判后继续正常流程
+        if ent_status == "auth_expired" and not args.dry:
+            try:
+                chk = query_detail(acct["cookie"], seed, timeout)
+                acct["cookie"] = sync_cookie_after_request(name, acct["cookie"])
+            except Exception:
+                chk = None
+            cst = str((chk or {}).get("state") or "")
+            if cst == "already":
+                ledger["accounts"].pop(name, None)
+                rec(name, "already", continuous_days=chk.get("continuous_days"), total_amount=chk.get("total_amount"),
+                    reward=chk.get("reward_amount"), total_days=chk.get("total_days"))
+                verified_meta[name] = "already"
+                lines.append(f"{name}：账本登录失效经 HTTP 复核恢复正常（今日已签，连签 {chk.get('continuous_days', 0)} 天，累计 {chk.get('total_amount', 0)} 额度）")
+                log_ev(name, "already", "纠正账本误判登录失效：HTTP 复核今日已签", reward=chk.get("reward_amount"),
+                       reward_gained=0, continuous_days=chk.get("continuous_days"), total_amount=chk.get("total_amount"))
+                continue
+            if cst == "no_task":
+                ledger["accounts"].pop(name, None)
+                rec(name, "no_task", detail=describe_result("no_task", chk))
+                verified_meta[name] = "no_task"
+                lines.append(f"{name}：账本登录失效经 HTTP 复核恢复正常（{describe_result('no_task', chk)}）")
+                log_ev(name, "no_task", "纠正账本误判登录失效：HTTP 复核账号无每日签到任务")
+                continue
+            if cst == "ready":
+                ledger["accounts"].pop(name, None)
+                save_ledger(ledger)
+                ent = None
+                ent_status = ""
+                lines.append(f"{name}：账本登录失效为误判或已重新登录，HTTP 复核正常（今日未签），继续处理")
+                log_ev(name, "ready", "纠正账本误判登录失效：HTTP 复核正常（今日未签）")
+        ent = ledger["accounts"].get(name)
+        ent_status = str((ent or {}).get("status") or "")
+        if retry_mode and ent_status in RETRY_SKIP_STATES:
+            continue
+        is_terminal_acct = bool(ent and ent_status in TERMINAL_STATES)
         if is_terminal_acct and not refresh_checked:
-            st_old = str(ent.get("status") or "")
+            if retry_mode:
+                continue
+            st_old = ent_status
             lbl_old = STATE_LABELS.get(st_old, st_old)
             skip_msg = f"今日已处理（{lbl_old}），跳过"
             lines.append(f"{name}：{skip_msg}")
@@ -1613,7 +1661,6 @@ def cmd_run(args) -> int:
             continue
 
         processed += 1
-        seed = seed_for(acct)
 
         # ---- 第一步：只读 ----
         try:
@@ -1723,8 +1770,9 @@ def cmd_run(args) -> int:
             elif rst == "auth_expired":
                 verified_meta[name] = "auth_expired"
                 rec(name, "auth_expired")
-                log_ev(name, "auth_expired", "领取时返回登录失效")
-                lines.append(f"{name}：{describe_result('auth_expired')}")
+                _msg_ae = str(r.get("msg") or "").strip()
+                log_ev(name, "auth_expired", "领取时返回登录失效" + (f"（{_msg_ae[:80]}）" if _msg_ae else ""))
+                lines.append(f"{name}：{describe_result('auth_expired')}" + (f"（{_msg_ae[:60]}）" if _msg_ae else ""))
                 ok = False
             elif rst in ("no_activity", "risk_fused"):
                 st_rec = "risk_fused"
@@ -1958,6 +2006,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--account", help="只处理某一个账号")
     a.add_argument("--interval", type=float, default=None, help="相邻真实写请求之间的最小间隔秒数（默认 3）")
     a.add_argument("--refresh-checked", action="store_true", help="手动模式：对已终态/熔断账号也做一次只读核实（绝不发送写请求）")
+    a.add_argument("--retry-pending", action="store_true", help="自动补签模式：只处理今日未签成且尚未发送写请求的账号（已领/已签/已尝试写均跳过）")
     a.set_defaults(func=cmd_run)
 
     a = sub.add_parser("report", help="看今天和最近 7 天的签到账本")

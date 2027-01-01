@@ -1065,8 +1065,8 @@ def scheduler_status():
     limits = {}
     try:
         import scheduler as wb_scheduler
-        # 8 条可覆盖全部 6 类任务（含每日 3 次全流程 + 每日 08:55 Token 续期检查）
-        schedule = wb_scheduler.upcoming_runs(datetime.now(TZ).replace(tzinfo=None), limit=8)
+        # 10 条可覆盖全部任务类型（含每日 3 次全流程、豆包补签检查与 08:55 Token 续期检查）
+        schedule = wb_scheduler.upcoming_runs(datetime.now(TZ).replace(tzinfo=None), limit=10)
         limits = {kind: int(seconds // 60) for kind, seconds in
                   (getattr(wb_scheduler, "MAX_RUNTIME", {}) or {}).items()}
     except Exception:
@@ -1106,7 +1106,7 @@ def build_overview():
         "busy": _workbuddy_busy(),
         "token_health": token_health(),
         "doubao": _doubao_summary_safe(),
-        "meta": {"host": HOST, "port": PORT, "version": "3.2.1", "token_auth": bool(DASH_TOKEN)},
+        "meta": {"host": HOST, "port": PORT, "version": "3.3.0", "token_auth": bool(DASH_TOKEN)},
     }
 
 
@@ -1148,7 +1148,7 @@ def _log_request_exception(handler, exc):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "WBDash/3.2.1"
+    server_version = "WBDash/3.3"
     disable_nagle_algorithm = True
     timeout = 30  # 单连接 socket 读写超时，防慢速客户端长期占用线程
 

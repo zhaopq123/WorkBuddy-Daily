@@ -68,10 +68,12 @@ class WorkerStaticTests(unittest.TestCase):
         self.assertIn("HTTP 只读复核正常", core)
         self.assertIn('chk_st != "auth_expired"', core)
 
-    def test_versions_bumped_to_3_2_1(self):
-        self.assertIn('"version": "3.2.1"', (ROOT / "dashboard_server.py").read_text(encoding="utf-8"))
-        self.assertIn("3.2.1", (ROOT / "dashboard.html").read_text(encoding="utf-8"))
-        self.assertIn("v3.2.1", (ROOT / "README.md").read_text(encoding="utf-8"))
+    def test_versions_bumped_at_least_3_2_1(self):
+        ver_line = [ln for ln in (ROOT / "dashboard_server.py").read_text(encoding="utf-8").splitlines() if '"version":' in ln][0]
+        ver = ver_line.split('"version": "')[1].split('"')[0]
+        self.assertGreaterEqual(tuple(int(x) for x in ver.split(".")), (3, 2, 1))
+        self.assertIn(ver, (ROOT / "dashboard.html").read_text(encoding="utf-8"))
+        self.assertIn("v" + ver, (ROOT / "README.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
