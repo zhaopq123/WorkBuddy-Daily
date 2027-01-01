@@ -1191,6 +1191,24 @@ def post_checkin(cookie: str, seed: str, timeout: float = TIMEOUT_DEFAULT, setti
         if result["state"] == "no_activity":
             result["state"] = "risk_fused"
             result["code"] = result.get("code") or CODE_NO_ACTIVITY
+        if result["state"] == "auth_expired" and not dispatched:
+            # 浏览器内会话/页面瞬时失败绝不能让账号直接进入「登录失效」终态：用 HTTP 只读详情复核一次
+            chk_st = ""
+            try:
+                chk = query_detail(cookie, seed, min(max(float(timeout or TIMEOUT_DEFAULT), 3.0), 10.0))
+                chk_st = str((chk or {}).get("state") or "")
+            except Exception:
+                chk_st = ""
+            if chk_st == "already":
+                return {"state": "already", "code": 0, "msg": "浏览器会话核验异常，但 HTTP 复核确认今日已签（未重复领取）"}
+            if chk_st == "no_task":
+                return {"state": "no_task", "code": 0, "msg": "浏览器会话核验异常，但 HTTP 复核确认账号无每日签到任务"}
+            if chk_st == "ready":
+                return {"state": "read_failed", "code": -1,
+                        "msg": "浏览器内登录态查询瞬时失败，但 HTTP 只读复核正常（今日未签），按可重试失败处理，未发送签到写请求"}
+            if chk_st != "auth_expired":
+                return {"state": "read_failed", "code": -1,
+                        "msg": "浏览器内登录态查询异常且 HTTP 复核未完成，按可重试失败处理（未发送签到写请求）"}
         return result
     if not dispatched:
         return {"state": "read_failed", "code": -1, "msg": "浏览器签到在发出写请求前中止，未向豆包发送签到请求"}
@@ -1612,6 +1630,7 @@ def cmd_run(args) -> int:
 
         st = d["state"]
         if st == "already":
+            verified_meta[name] = "already"
             rec(name, "already",
                    continuous_days=d.get("continuous_days"), total_amount=d.get("total_amount"),
                    reward=d.get("reward_amount"), total_days=d.get("total_days"))
@@ -1633,6 +1652,7 @@ def cmd_run(args) -> int:
             lines.append(f"{name}：{describe_result('no_task', d)}（工作版/企业号没有这个玩法，换个人账号）")
             # no_task 是账号本身没玩法，不算失败
         elif st == "auth_expired":
+            verified_meta[name] = "auth_expired"
             rec(name, "auth_expired")
             lines.append(f"{name}：{describe_result('auth_expired')}")
             log_ev(name, "auth_expired", "登录态失效（710012001），请重新登录")
@@ -1676,6 +1696,7 @@ def cmd_run(args) -> int:
                 continue
             rst = r["state"]
             if rst == "claimed":
+                verified_meta[name] = "claimed"
                 rw_g = r.get("reward") or 0
                 new_tot = (d.get("total_amount") or 0) + rw_g
                 new_cd = (d.get("continuous_days") or 0) + 1
@@ -1693,12 +1714,14 @@ def cmd_run(args) -> int:
                 except Exception:
                     pass
             elif rst == "already":
+                verified_meta[name] = "already"
                 rec(name, "already", continuous_days=d.get("continuous_days"),
                        total_amount=d.get("total_amount"), reward=d.get("reward_amount"))
                 log_ev(name, "already", "服务端幂等返回今日已签，未重复领取", reward=d.get("reward_amount"),
                        continuous_days=d.get("continuous_days"), total_amount=d.get("total_amount"))
                 lines.append(f"{name}：服务端返回今日已签（幂等），未重复领取")
             elif rst == "auth_expired":
+                verified_meta[name] = "auth_expired"
                 rec(name, "auth_expired")
                 log_ev(name, "auth_expired", "领取时返回登录失效")
                 lines.append(f"{name}：{describe_result('auth_expired')}")

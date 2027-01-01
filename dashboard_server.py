@@ -1106,7 +1106,7 @@ def build_overview():
         "busy": _workbuddy_busy(),
         "token_health": token_health(),
         "doubao": _doubao_summary_safe(),
-        "meta": {"host": HOST, "port": PORT, "version": "3.2.0", "token_auth": bool(DASH_TOKEN)},
+        "meta": {"host": HOST, "port": PORT, "version": "3.2.1", "token_auth": bool(DASH_TOKEN)},
     }
 
 
@@ -1148,7 +1148,7 @@ def _log_request_exception(handler, exc):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "WBDash/3.2"
+    server_version = "WBDash/3.2.1"
     disable_nagle_algorithm = True
     timeout = 30  # 单连接 socket 读写超时，防慢速客户端长期占用线程
 

@@ -10,7 +10,7 @@ WorkBuddy 签到 / 积分 / 成长任务 · 豆包天天领额度与批次明细
 [![Gitee](https://img.shields.io/badge/Gitee-zhaopq%2Fai--checkin-c71d23?style=for-the-badge&logo=gitee&logoColor=white)](https://gitee.com/zhaopq/ai-checkin)
 [![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Vue](https://img.shields.io/badge/Vue-3-42b883?style=for-the-badge&logo=vue.js&logoColor=white)](https://vuejs.org/)
-[![Version](https://img.shields.io/badge/Version-3.2.0-0f766e?style=for-the-badge)](https://github.com/zhaopq123/ai-checkin)
+[![Version](https://img.shields.io/badge/Version-3.2.1-0f766e?style=for-the-badge)](https://github.com/zhaopq123/ai-checkin)
 [![License](https://img.shields.io/badge/License-MIT-2ea44f?style=for-the-badge)](LICENSE)
 
 [✨ 功能特色](#-功能特色) · [🖼️ 界面预览](#️-界面预览) · [🚀 快速开始](#-快速开始) · [📁 项目结构](#-项目结构) · [🧪 测试](#-测试) · [📄 来源与许可](#-来源与许可说明)
@@ -29,7 +29,7 @@ WorkBuddy 签到 / 积分 / 成长任务 · 豆包天天领额度与批次明细
 
 ---
 
-## ✨ 功能特色（v3.2.0）
+## ✨ 功能特色（v3.2.1）
 
 ### 1. 双平台对称看板与总览
 - **侧边栏镜像分组**：WorkBuddy 组（签到操作中心 + 各账号）与豆包组（签到操作中心 + 各账号）结构对称，一眼直达。
@@ -196,6 +196,7 @@ python3 -m unittest discover -s tests -v
 
 | 日期 | 内容 |
 | --- | --- |
+| 2027-01-01 | **v3.2.1**：修复豆包 08:00 定时签到全部误判「登录失效」——浏览器 worker 登录态探测把页面/网络瞬时失败直接当 `auth_expired` 并写入当天终态账本；现区分「上游明确未登录」与「查询异常/超时」（后者返回可重试 `read_failed`），面板复查无响应提前按瞬时失败返回，冷启动等待页面就绪；`post_checkin` 在浏览器未发写却报 `auth_expired` 时用 HTTP 只读详情复核，复核正常则按可重试失败处理（不写终态、不锁全天），写请求真实返回失效才确认；`cmd_run` 回写配置 `last_state` 与最终确认状态一致 |
 | 2026-12-31 | **v3.2.0**：第二轮全面排查——豆包面板查询跨 detail/quota/summary 三次请求正确携带并汇总上游轮换 Cookie/过期时间（含 live_check 额度查询后的二次轮换），非 ok 面板响应也不丢 cookie；总览行补齐 `last_state` 修复详情页 Cookie 失效仍显示「有效/正常」；改名同步迁移 `events/*.jsonl` 历史明细；改名/删除/启停增加跨进程执行锁保护；总览/手动刷新/自动刷新同步刷新豆包账号数据（合并表与平台卡不再陈旧）；豆包运行失败或部分成功回执不再误报绿色「已完成」；停用账号详情日历/趋势保留历史且总览只统计启用账号；续期页 Cookie 过期时间坏值容错；`save_account_tokens` 容忍令牌池脏条目；短信 worker 异常返回可读提示；`run.sh` 改为脚本自定位；调度器下次排程展示 8 条覆盖全部 6 类任务 |
 | 2026-12-31 | **v3.1.0**：全面 debug 与体验优化——修复豆包未签账号今日奖励面额被误标为「已入账」、详情页滑动续期 Cookie/过期时间未落盘、面板返回登录失效未标红、重命名合并同名账本丢历史、扫码过期自动刷新并发风暴、关闭登录弹窗后短信倒计时卡死、恢复默认排程仍写旧时点、复制 Cookie 提取代码按钮无实现、排程/下次执行把豆包心跳与 Token 续期错标成补签/WB 等问题；会话心跳预算耗尽立即顺延不再空睡间隔；豆包旧 Server 酱推送残留代码清理；调度器下次排程补充每日 08:55 Token 续期检查 |
 | 2026-12-30 | **v3.0.0**：双平台对称总览与合并账号表、「记录与日志」四合一 Tab、豆包当前可用赠送额度与批次到期明细 / 阶段奖励 / 明细流水、Token 自动续期与阈值配置、官方无头浏览器扫码桥接入与多种登录体验优化 |

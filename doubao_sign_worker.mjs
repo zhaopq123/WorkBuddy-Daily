@@ -321,6 +321,12 @@ async function createProc(key, cookie, timings) {
   const cookies = parseCookiePairs(cookie);
   await sess.cdp('Network.setCookies', { cookies }, 8000);
   await sess.cdp('Page.navigate', { url: HOME_PAGE }, 10000);
+  // 等页面进入可执行状态再返回，避免冷启动瞬间页面上下文的 fetch 全部失败被误判成登录态问题
+  for (let i = 0; i < 24; i++) {
+    const rs = await sess.evalJs('document.readyState', 2000);
+    if (rs === 'complete' || rs === 'interactive') break;
+    await sleep(250);
+  }
 
   procs.set(key, sess);
   if (timings) timings.chrome_spawn_ms = Date.now() - t0;
@@ -354,11 +360,18 @@ async function verifyUid(sess, cookie, expectedUid) {
     }
     return { uid: sess.uid };
   }
+  // 必须区分「上游明确未登录」与「页面/网络瞬时失败」：后者绝不能判成 auth_expired 终态
+  let lastReason = '';
+  let explicitLoggedOut = 0;
   for (let i = 0; i < 5; i++) {
     const u = await sess.evalFetch(
-      `const r = await fetch('https://www.doubao.com/passport/account/info/v2/?aid=497858', {credentials:'include', signal: ac.signal});
-       const j = await r.json();
-       return {uid: String(j.data?.user_id_str || j.data?.user_id || j.data?.uid || '')};`,
+      `try {
+         const r = await fetch('https://www.doubao.com/passport/account/info/v2/?aid=497858', {credentials:'include', signal: ac.signal});
+         let j = null; try { j = await r.json(); } catch (_) {}
+         const d = (j && j.data) || {};
+         const uid = String(d.user_id_str || d.user_id || d.uid || '');
+         return {httpStatus: r.status, code: j ? j.code : null, msg: String((j && (j.msg || j.message)) || ''), uid};
+       } catch (e) { return {thrown: String((e && e.message) || e)}; }`,
       5000, 8000);
     if (u && u.uid) {
       sess.uid = String(u.uid);
@@ -368,20 +381,37 @@ async function verifyUid(sess, cookie, expectedUid) {
       }
       return { uid: sess.uid };
     }
+    if (u && u.httpStatus) {
+      const jc = u.code === null || u.code === undefined ? 0 : Number(u.code);
+      if ((u.httpStatus === 200 || u.httpStatus === 401 || u.httpStatus === 403) && (jc === 0 || jc === 710012001)) {
+        explicitLoggedOut += 1;
+      }
+      lastReason = `passport HTTP ${u.httpStatus}` + (jc ? ` code=${jc}` : '') + (u.msg ? ` ${String(u.msg).slice(0, 40)}` : '');
+    } else if (u && u.thrown) {
+      lastReason = 'passport 请求异常 ' + String(u.thrown).slice(0, 60);
+    } else {
+      lastReason = 'passport 查询超时或无返回';
+    }
     await sleep(1200);
   }
-  return { err: { state: 'auth_expired', code: 710012001, msg: '浏览器内 Cookie 登录态查询未返回有效 UID（未发送写请求）' } };
+  if (explicitLoggedOut >= 2) {
+    return { err: { state: 'auth_expired', code: 710012001, msg: '浏览器内登录态核查未返回有效 UID（' + lastReason + '；未发送写请求）' } };
+  }
+  return { err: { state: 'read_failed', code: -1, msg: '浏览器内登录态查询未完成（' + lastReason + '；瞬时失败，未发送写请求，可重试）' } };
 }
 
 async function fetchDetail(sess) {
   return sess.evalFetch(
-    `const r = await fetch(${JSON.stringify(DETAIL_URL)}, {
-       method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json', 'Agw-Js-Conv': 'str'},
-       body: JSON.stringify({campaign_group_code: ${JSON.stringify(sess.group || SCENE)}}), signal: ac.signal
-     });
-     const j = await r.json();
-     const t = (j.data?.tasks || []).find(x => x.task_kind === 'daily_signin');
-     return {code: j.code, hasTask: Boolean(t), checked: Boolean(t?.daily_checkin?.checked_in_today), reward: t?.daily_checkin?.reward?.reward_amount || 200};`,
+    `try {
+       const r = await fetch(${JSON.stringify(DETAIL_URL)}, {
+         method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json', 'Agw-Js-Conv': 'str'},
+         body: JSON.stringify({campaign_group_code: ${JSON.stringify(sess.group || SCENE)}}), signal: ac.signal
+       });
+       let j = null; try { j = await r.json(); } catch (_) {}
+       if (!j || typeof j !== 'object') return {code: -1, httpStatus: r.status, thrown: 'HTTP ' + r.status + ' 非 JSON 响应'};
+       const t = (j.data?.tasks || []).find(x => x.task_kind === 'daily_signin');
+       return {code: j.code, httpStatus: r.status, hasTask: Boolean(t), checked: Boolean(t?.daily_checkin?.checked_in_today), reward: t?.daily_checkin?.reward?.reward_amount || 200};
+     } catch (e) { return {code: -1, thrown: String((e && e.message) || e)}; }`,
     5000, 8000);
 }
 
@@ -481,6 +511,8 @@ async function handleSign(body) {
     if (pre.checked) return { state: 'already', code: 0, msg: '浏览器内复查今日已签，未发送写请求', dispatched: false, total_ms: Date.now() - t0 };
   } else if (pre && pre.code === 710012001) {
     return { state: 'auth_expired', code: 710012001, msg: '浏览器内复查任务面板返回登录失效（未发送写请求）', dispatched: false, total_ms: Date.now() - t0, timings };
+  } else if (!pre || pre.code === -1 || pre.thrown) {
+    return { state: 'read_failed', code: -1, msg: '浏览器内复查任务面板无响应（瞬时失败，未发送写请求，可重试）：' + String((pre && (pre.thrown || ('code=' + pre.code))) || '空响应').slice(0, 80), dispatched: false, total_ms: Date.now() - t0, timings };
   }
 
   const tms = Date.now();
